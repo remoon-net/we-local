@@ -1,0 +1,172 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"remoon.net/well-net/carrier"
+	"remoon.net/well-net/tunnel"
+)
+
+func TestManagerReconnectsAfterDirectDrop(t *testing.T) {
+	m := newMockLinker(t)
+	hostID, visitorID := deviceTestIdentities(t)
+
+	deviceCtx, deviceCancel := context.WithCancel(context.Background())
+	defer deviceCancel()
+	deviceHandler := func(hctx context.Context, c carrier.Carrier) {
+		sess, err := tunnel.Accept(hctx, c, tunnel.AcceptConfig{
+			Identity:         hostID,
+			PeerPublic:       visitorID.Public,
+			PairingCode:      "123456",
+			TransportMode:    tunnel.TransportRelay | tunnel.TransportDirect,
+			HandshakeTimeout: 3 * time.Second,
+			Session:          tunnel.SessionConfig{IdleTimeout: -1},
+		})
+		if err != nil {
+			return
+		}
+		defer sess.Close()
+		errs := make(chan error, 1)
+		go serveEcho(hctx, sess, errs)
+		_ = RunDirect(hctx, sess, false, DirectConfig{
+			Policy:          PolicyAuto,
+			IncludeLoopback: true,
+			Timeout:         10 * time.Second,
+			RetryMin:        20 * time.Millisecond,
+			RetryMax:        50 * time.Millisecond,
+		})
+	}
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeDevice(deviceCtx, DeviceConfig{
+			LinkURL:    m.wsURL + "/api/salt/link/ep1/token-ep1",
+			Handler:    deviceHandler,
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		})
+	}()
+	m.waitLink(t, "ep1", 2*time.Second)
+
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{m.wsURL + "/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitorID,
+			PeerPublic:       hostID.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 3 * time.Second,
+			Session:          tunnel.SessionConfig{IdleTimeout: -1},
+		},
+		Direct: DirectConfig{
+			Policy:          PolicyAuto,
+			IncludeLoopback: true,
+			Timeout:         10 * time.Second,
+			RetryMin:        20 * time.Millisecond,
+			RetryMax:        50 * time.Millisecond,
+		},
+		Offerer:      true,
+		ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	managerCtx, managerCancel := context.WithCancel(context.Background())
+	defer managerCancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- mgr.Run(managerCtx) }()
+
+	sessCtx, sessCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	sess1, err := mgr.Session(sessCtx)
+	sessCancel()
+	if err != nil {
+		t.Fatalf("manager.Session (first): %v", err)
+	}
+	waitForCondition(t, 10*time.Second, func() bool {
+		return sess1.DirectActive()
+	}, "first session did not upgrade to direct")
+	echoOverSession(t, sess1, "before-drop")
+	waitForCondition(t, 5*time.Second, func() bool {
+		return sess1.RelayClosed()
+	}, "first session did not close relay after direct traffic")
+
+	direct := sess1.DirectCarrier()
+	if direct == nil {
+		t.Fatal("first session has no direct carrier")
+	}
+	_ = direct.Close()
+	select {
+	case <-sess1.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("first session did not close after direct drop with relay closed")
+	}
+
+	sessCtx, sessCancel = context.WithTimeout(context.Background(), 10*time.Second)
+	sess2, err := mgr.Session(sessCtx)
+	sessCancel()
+	if err != nil {
+		t.Fatalf("manager.Session (second): %v", err)
+	}
+	if sess2 == sess1 {
+		t.Fatal("manager returned the dead session after reconnect")
+	}
+	waitForCondition(t, 10*time.Second, func() bool {
+		return sess2.DirectActive()
+	}, "recovered session did not upgrade to direct")
+	echoOverSession(t, sess2, "after-recovery")
+	waitForCondition(t, 5*time.Second, func() bool {
+		return sess2.RelayClosed()
+	}, "recovered session did not close relay after direct traffic")
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Manager.Close: %v", err)
+	}
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Manager.Run err = %v, want nil after Close", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manager.Run did not stop after Close")
+	}
+	closedCtx, closedCancel := context.WithTimeout(context.Background(), time.Second)
+	defer closedCancel()
+	if _, err := mgr.Session(closedCtx); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("Session after Close err = %v, want ErrManagerClosed", err)
+	}
+
+	deviceCancel()
+	select {
+	case err := <-serveDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeDevice err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeDevice did not stop after cancel")
+	}
+}
+
+func TestManagerRunReturnsOnContextCancel(t *testing.T) {
+	host, visitor := deviceTestIdentities(t)
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{"ws://127.0.0.1:1/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitor,
+			PeerPublic:       host.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 200 * time.Millisecond,
+		},
+		ReconnectMin: 10 * time.Millisecond,
+		ReconnectMax: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := mgr.Run(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run err = %v, want context.DeadlineExceeded", err)
+	}
+}

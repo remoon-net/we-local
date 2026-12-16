@@ -1,0 +1,170 @@
+# well-net3 设计文档
+
+> 好友间 P2P 网络传输层：WebRTC 直连 + salt-linker WS 中继 + KCP 无缝切换。
+> 本文档随实现逐步完善；阶段 1 只覆盖传输核心。
+
+## 1. 分层
+
+```
+载体 Carrier（帧级）
+  ├─ WS binary（中继）：每条记录先过 Noise 密封（AEAD）
+  └─ WebRTC DataChannel（直连）：不密封，DTLS 已在最底层
+        │  1 个 WS 帧 / 1 条 DC 消息 = 1 个 KCP 包
+KCP（消息模式，MTU 1200）          ← 可靠、有序；切换时状态不重建
+  │
+yamux                             ← 多路复用
+  ├─ control stream                ← SDP/ICE、keepalive、断开原因
+  └─ data streams                  ← 每个上层请求 / 升级连接一条
+```
+
+- Noise 只属于中继载体：WS 是可靠有序流，nonce 单调成立；DC 不可靠无序，不在其上跑 Noise，
+  可靠性交给 KCP、机密性与身份交给 DTLS。
+- KCP 状态在两个载体间共享，切换不丢字节。
+
+## 2. Carrier 抽象
+
+```go
+type Carrier interface {
+    ReadFrame(ctx context.Context) ([]byte, error)
+    WriteFrame(ctx context.Context, frame []byte) error
+    Close() error
+}
+```
+
+- 帧按写入顺序交付（测试用的内存载体保证这一点；DC 载体有序性由 KCP 恢复）。
+- `FrameCarrier`：能区分 text/binary 帧（WS 中继需要，text 帧承载密封后的控制记录）。
+- `TextFrameCarrier`：能写 text 帧。
+- 实现：内存（单测）、WS（coder/websocket，阶段 2）、DataChannel（pion/webrtc，原生与 js/wasm 共用，阶段 2）。
+
+## 3. Noise IK 握手（仅 WS 中继）
+
+- 密码套件：Noise IK，X25519 + ChaChaPoly + BLAKE2s（`github.com/flynn/noise`）。
+- 1-RTT：initiator 的静态公钥随 msg1 的 `s` token 传输，两条消息完成握手。
+
+```
+node2(访问方)                            node1(被访问方)
+  msg1 = version(1) | key_tag(8) | Noise msg1
+  ─────────────────────────────────────────▶
+   key_tag = SHA256(responder_pubkey)[:8]，用于 node1 选择关系密钥
+   msg1 payload:  {pk, code|id, protocol}
+                                          校验公钥 / 配对码或 id
+  ◀─────────────────────────────────────────
+  msg2 payload:  {id, transport_mode, protocol}
+```
+
+- 握手完成后由 `ChannelBinding`（握手哈希）经 HKDF 派生：
+  - 两条方向密钥（initiator→responder / responder→initiator），用于 record 加密；
+  - `conv`（KCP 会话 id，4 字节，双方各自计算，不额外传）。
+- 校验失败直接关连接、不回 msg2（避免成为探测 oracle）。
+
+## 4. record 格式（仅 WS 中继）
+
+```
+version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
+```
+
+- 1 个 ws binary 帧 = 1 条 record，不需要长度前缀。
+- `kind`：`1=control`、`2=data`，两套 nonce 计数独立；接收端要求 nonce 严格递增（防重放）。
+- data record = 一个 KCP 包；control record（切换前）封装为 ws text 帧：
+
+```json
+{ "v": 1, "d": "<base64(record)>" }
+```
+
+  明文不出现 SDP / ICE / 配对码；linker 只能看帧长和时序。
+
+## 5. KCP
+
+- 消息模式：1 个 WS binary 帧 / 1 条 DC 消息 = 1 个 KCP 包，MTU ≤ 1200（给 DC 留余量）。
+- 参数：窗口 128/128、`NoDelay(0, 40, 0, 0)`、update 间隔 10ms。
+- 不直接用 kcp-go 的高层 `Session`/`NewConn`，而是用 `kcp.NewKCP(conv, output)` 直控，
+  `output` 回调把待发包送入写循环，从而能按载体切换写出路径。
+- `kcpConn` 把 KCP 的完整消息队列适配成 `net.Conn` 供 yamux 使用；单条消息上限 32KiB，
+  避免 yamux 大帧撑爆接收窗口。
+
+## 6. 无缝切换（UseDirect）
+
+「无损切换」靠三件事：一条 KCP 会话、两个载体同时可读、KCP `sn` 去重。
+
+1. 双方经（Noise 密封的）信令通道交换 SDP/ICE，各自建 `RTCPeerConnection`。
+   SDP 里的 DTLS fingerprint 是直连唯一的身份依据：linker 改不了密封内容，改了就对不上证书。
+2. DataChannel `OnOpen` 后立即成为首选写出载体；`UseDirect` 设置 preferDirect、`ResetRTO`，
+   并启动 direct 读循环。
+3. 写方向：优先 direct，写失败即回落 relay（relay 一直保持可读）。
+   读方向：两个载体同时喂同一个 KCP `Input`（relay 帧先解封），重复包由 KCP `sn` 丢弃。
+4. 收到对端在 DC 上的第一个 KCP 包 = 对端也已完成切换，这是关闭 ws 的前置条件；
+   再读一个 drain 窗口（≈2×srtt，上限 1s）收完在途段，然后 `Close(1000)`。
+5. 切换不需要额外消息；直连断开时自动回落 relay。
+
+## 7. yamux
+
+- 每条会话一条 yamux session；会话建立后立即开一条 control stream（keepalive、断开原因、切换后控制）。
+- data stream 按需打开，对应每个上层请求 / 升级连接。
+- keepalive 与空闲回收：`SessionConfig` 可配 `KeepAliveInterval`（默认 30s）、`KeepAliveTimeout`（默认 10s，用于 yamux 写超时/keepalive ping 超时）、`IdleTimeout`（默认 5m；负值禁用）。idle 只按应用流读写计活动，keepalive 不刷新 idle；到期以 `ErrIdleTimeout` 关闭。
+- 关闭顺序：先标记 closing，给 control stream 设过期 deadline 并等待 control 读循环退出，再给所有活跃 stream 设过期 deadline，最后关闭 yamux session（避免 wasm 协作调度下 yamux `Stream.Read` 在 shutdownCh 上自旋）。
+
+## 8. salt-linker 接入
+
+- 设备侧（`relay.ServeDevice`）：
+  - `websocket.Dial(linkURL, Subprotocols: ["wshttp", "link"])`；
+  - `websocket.NetConn(ctx, conn, MessageBinary)` → `yamux.Server` → `http.Serve`；
+  - `/api/salt/whip/` 上 `websocket.Accept(Subprotocols: ["wellnet-v1"])`，包装为 `WSCarrier` 交给上层回调；
+  - 断线按指数退避重连（1s → 30s）。
+- 好友侧（`relay.DialWhip`）：`websocket.Dial(whipURL, Subprotocols: ["wellnet-v1"])`，非 101 响应映射为 `StatusError`。
+- 数据面：tunnel 握手 / record / KCP 跑在 whip WS 之上；数据走 ws binary 帧，控制信令密封后走 ws text 帧（`{"v":1,"d":"<base64(record)>"}`）。
+- 控制消息发送在 `Session` 内用 `controlSendMu` 串行化，保证并发发送时 record nonce 写入顺序严格递增。
+- 控制消息接收用无界队列（`enqueueControl` / `RecvControl`），读循环不阻塞，避免大量信令帧阻塞同一条 WS 上的 KCP binary 帧。
+- 多 linker：`DeviceConfig.LinkURLs`（兼容 `LinkURL`）为每个 URL 起独立重连循环；好友侧 `DialFailover` 按优先级依次 `DialWhip` + Noise 握手，任一拨号/状态错误/握手失败切下一个。
+
+## 9. WebRTC 直连
+
+- `relay.ConnectDirect`（pion/webrtc/v4，原生与 js/wasm 共用）使用统一信令 JSON：
+  - 控制消息类型 `direct`；payload 为 `{"type":"offer|answer|candidate","attempt":...,"sdp":...,"candidate":...}`；
+  - `attempt` 隔离后台重试的过期 offer/answer/candidate（空值兼容旧/browser 端）；
+  - candidate 为 `RTCICECandidate.toJSON()` 对象（`candidate` / `sdpMid` / `sdpMLineIndex` / `usernameFragment`）。
+- DataChannel label `well-net`，`ordered=false`、`maxRetransmits=0`（可靠性交给 KCP）；DC open 后 `UseDirect`，`WaitDirectFirst` 确认对端也在 DC 上发出 KCP 包后 drain 500ms 再 `CloseRelay`。
+- 远程 candidate 在 remoteDescription 设置前先缓存，设置后回放。
+- 浏览器端直接连接本地模拟 salt-linker 时，Chromium 需禁用 mDNS host candidate 混淆（`--disable-features=WebRtcHideLocalIpsWithMdns`）。
+
+## 10. wasm / 浏览器
+
+- 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
+- WS 载体在 wasm 下由 coder/websocket 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
+- `browser/cmd/wellnet-wasm` 是 e2e 用 wasm 入口：从 URL query 读配置，通过 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
+- `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点，用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
+
+## 11. 目录
+
+```
+carrier/   carrier.go, memory.go, ws.go, datachannel.go
+tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go
+relay/     device.go, whip.go, direct.go, direct_native.go, direct_js.go, manager.go
+browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
+```
+
+## 12. 参数与安全
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| KCP MTU | 1200 | 兼容 DC，避免分片 |
+| KCP 窗口 | 128/128 | — |
+| WS 单帧读上限 | 64 KiB | SDP 可能几 KB，必须显式放开 |
+| 首包时限 | 5s | 超时即关；未认证连接不做 DH |
+| 握手 TTL | 10s | — |
+| 单条 KCP 消息上限 | 32 KiB | 见 §5 |
+
+## 13. 威胁模型（要点）
+
+- 中继与旁观者只能看密文；无法读取或篡改 record（AEAD）。
+- record nonce 严格递增，防重放/乱序注入。
+- 直连只依赖 DTLS + 信令里固定的 fingerprint，不叠加 Noise（避免双重加密）。
+- 未认证连接（key_tag 查不到）立即关闭，不做 DH。
+
+## 14. 直连策略、故障转移与恢复（阶段 3）
+
+- `relay.RunDirect(ctx, sess, offerer, DirectConfig)`：
+  - `relay_only`：不发起直连，只等会话/ctx 结束；
+  - `direct_only`：尝试一次，失败关闭会话；成功后直连丢失时中继仍开则以 `ErrDirectLost` 关闭，否则随中继已关的会话一起结束；
+  - `auto`（默认）：直连失败/丢失且中继仍开时按指数退避（默认 1s → 30s）后台重试，直到成功或会话结束。
+- `relay.Manager`：持有 `WhipURLs`、`Dial`、`Direct`、`Offerer`、重连退避；`Run(ctx)` 用 `DialFailover` 建链、按策略运行 `RunDirect`、会话结束后自动重建；`Session(ctx)` 等待并返回当前存活会话（重连后是新 session，旧流需上层重试）；`Close()` 停止并关闭当前会话。原生与浏览器 wasm 入口共用。
+- 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）：临时 `--dir` 启动 `../salt-linker/salt-linker`，`superuser create` 后用 PocketBase API 创建 user/device/endpoint 获取 link/whip URL；可用 `SALT_LINKER_BIN` 覆盖二进制路径。

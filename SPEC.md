@@ -1,0 +1,79 @@
+# well-net3 规格书
+
+- 状态：done
+- 更新：2026-12-16
+- 相关：AGENTS.md、TASKS.md、docs/design.md
+
+## 1. 目标
+好友之间建立一条可靠、多路复用的点对点隧道：优先 WebRTC DataChannel 直连，直连失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换（不丢字节、不重建上层连接）。同一套核心同时跑在 Go 进程与浏览器（wasm）。
+
+## 2. 范围
+### 做（本期 = 阶段 0 + 阶段 1）
+- Carrier 传输载体抽象（帧级）+ 内存实现
+- Noise IK 握手 + record 加密（中继只能看密文）
+- KCP 会话（消息模式）+ net.Conn 适配
+- yamux 多路复用（control stream + data stream）
+- 无缝切换（UseDirect：双载体可读，输出优先直连、失败回落中继）
+- 以上均配单元测试（内存载体），且纯 Go 核心 `GOOS=js GOARCH=wasm` 编译通过
+
+### 做（阶段 2，本期只列不改）
+- WS 载体（coder/websocket）+ salt-linker 设备侧 `/api/salt/link/{ep}/{token}` 与好友侧 `/api/salt/whip/{ep}` 接入
+- WebRTC DataChannel 载体 + 加密信令（offer/answer/candidate 走 ws text）
+- 浏览器端：wasm 载体注入（原生 WebSocket + RTCPeerConnection）+ Playwright 端到端（经 WS 中继建会话、升级到 WebRTC 直连并切换）
+
+### 做（阶段 3）
+- 直连策略：`auto` / `direct_only` / `relay_only`；`auto` 直连失败后台指数退避重试（1s→30s）
+- 多 linker：设备侧同时连多个 link URL；好友侧按优先级依次拨号，失败/503/402/握手失败切换到下一个
+- 会话恢复：直连断开（含中继已关闭场景）后由 manager 自动经中继重连重建 session，并重新按策略升级直连
+- 会话调优：可配置 yamux keepalive（interval/timeout）与空闲回收（按应用流活动计时，keepalive 不刷新空闲）
+- 集成测试直接启动真实 salt-linker 进程（临时数据目录 + PocketBase API 配置 device/endpoint）
+
+### 做（后续阶段，本期只列不改）
+- HTTP 层（经隧道承载好友互访）
+- 好友管理、邀请配对、CLI/服务、web 面板
+
+### 不做（Non-goals）
+- 不做 VPN / TUN / 整网 IP
+- 不做移动端（本期）
+- 不修改 salt-linker（仅使用其现有 `/link` 与 `/whip` 端点）
+- 不做中心化好友目录
+
+## 3. 行为 / 用户场景
+- 场景 1（回退）：两节点无法直连，经 salt-linker WS 中继建立会话，多路复用传输可靠数据
+- 场景 2（升级）：会话在中继上运行，WebRTC DataChannel 建立后自动切到直连，上层流不断、不丢字节
+- 场景 3（降级）：直连中途断开，自动回落中继继续传输
+- 场景 4（浏览器）：浏览器节点经 WS 中继与 Go 节点建立会话，并升级到 WebRTC 直连
+- 场景 5（策略/重试）：`auto` 首轮直连失败继续走中继并在后台重试；`direct_only` 超时关闭会话；`relay_only` 不尝试直连
+- 场景 6（多 linker/恢复）：好友按优先级在多个 linker 间故障转移；直连断开且中继已关闭后 manager 自动重连重建会话
+- 场景 7（空闲/keepalive）：长时间无应用流活动会话被回收；对端失联由 keepalive 超时检测
+
+## 4. 验收标准（必须可验证）
+- AC-1：内存载体上能建立会话，多流并发可靠传输（单测）｜验证：`go test ./tunnel/...`
+- AC-2：Noise IK 握手成功；record 密文不含明文可辨识字段；错误密钥握手失败（单测）｜验证：`go test ./tunnel/...`
+- AC-3：会话运行中 UseDirect 切换载体，期间持续收发不丢字节、yamux stream 不断开（单测）｜验证：`go test ./tunnel/...`
+- AC-4：直连载体写失败后自动回落中继载体继续传输（单测）｜验证：`go test ./tunnel/...`
+- AC-5：纯 Go 核心 `GOOS=js GOARCH=wasm go build ./...` 通过（阶段 1 起持续保证）
+- AC-6（阶段 2）：两实例经 WS 中继建立会话，WebRTC DataChannel 建立后无缝切换到直连、ws 关闭｜验证：本地集成测试
+- AC-7（阶段 2）：浏览器端（Playwright）经 WS 中继建立会话，升级到 WebRTC 直连后无缝切换｜验证：Playwright 端到端
+- AC-8（阶段 3）：`relay_only` 不尝试直连；`direct_only` 直连失败/超时关闭会话；`auto` 直连失败保持中继并按退避后台重试直到成功｜验证：真实 salt-linker 集成测试
+- AC-9（阶段 3）：设备侧同时连多个 linker；好友侧按优先级拨号，某 linker 不可用/503/402/握手失败自动切下一个｜验证：真实 salt-linker 集成测试
+- AC-10（阶段 3）：直连断开且中继已关闭时会话结束，manager 自动经中继重连重建新 session 并重新升级直连，新 session 可传输｜验证：真实 salt-linker 集成测试
+- AC-11（阶段 3）：可配置 keepalive interval/timeout 与 idle timeout；无应用活动达到 idle 关闭（ErrIdleTimeout），keepalive 不刷新 idle，失联由 keepalive 超时检测｜验证：`go test ./tunnel/...`
+- AC-12（阶段 3）：集成测试拉起 `../salt-linker/salt-linker` 进程完成上述中继/直连/策略/故障转移/恢复验证｜验证：`go test ./relay/...`
+
+## 5. 约束
+- 技术栈：Golang 1.27；依赖 flynn/noise、xtaci/kcp-go/v5、hashicorp/yamux（阶段 1）；coder/websocket、pion/webrtc/v4（阶段 2）
+- 安全：中继只能看到密文；信令（SDP/配对码）加密后走 ws text；record 防重放（nonce 严格递增）
+- 依赖限制：不新增 Web 框架 / ORM；纯 Go 核心不 import 网络 / 文件系统 / PocketBase
+
+## 6. 接口与数据契约
+- Carrier：`ReadFrame(ctx)` / `WriteFrame(ctx, frame)` / `Close()`；扩展 `FrameCarrier`（区分 text/binary）、`TextFrameCarrier`（写 text）
+- Session：`OpenStream` / `AcceptStream` → `net.Conn`；`UseDirect(c Carrier)` 切换；`SendControl` / `RecvControl` 控制通道；`SessionConfig`（KeepAliveInterval / KeepAliveTimeout / IdleTimeout）
+- 直连策略：`relay.Policy`（auto / direct_only / relay_only）；`RunDirect(ctx, sess, offerer, DirectConfig)`；`ConnectDirect` 单次尝试
+- 多 linker/恢复：`relay.DeviceConfig.LinkURLs`；`relay.DialFailover`；`relay.Manager`（自动重连、按策略升级直连）
+- 记录格式：`version(1) | kind(1) | nonce(8,BE) | AEAD`；详见 `docs/design.md`
+
+## 7. 未决问题
+- [x] 真实 salt-linker 联调：集成测试直接启动 `../salt-linker/salt-linker` 进程（临时 `--dir` + PocketBase API 创建 user/device/endpoint）
+- [ ] KCP 上层 HTTP 层的范围（后续阶段）
+- [x] Playwright 测试的运行方式：`go test ./browser/...` 内编译 wasm 并调用 `browser/e2e/run.mjs`（Playwright + 系统 Chromium/Chrome）

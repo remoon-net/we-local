@@ -1,0 +1,49 @@
+# AGENTS.md
+
+## 入口（开工前先读）
+- 需求与验收标准：`SPEC.md`
+- 任务清单与执行顺序：`TASKS.md`（从第一个未完成的 `[ ]` 开始）
+- 架构与取舍：`docs/design.md`
+- 当前进度：以 `TASKS.md` 的复选框为准
+- 找不到这些文件，或发现冲突 → 先停下来问；不要自行改验收标准。
+
+## 项目
+- 一句话说明：好友间 P2P 网络传输层。WebRTC DataChannel 直连优先，失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换。支持浏览器端（wasm）连接。
+- 技术栈：Golang 1.27（本期无 web 界面，浏览器端以 wasm + Playwright 验证连接）
+
+## 命令（必须使用这些，不要自创）
+| 用途 | 命令 |
+|---|---|
+| 安装浏览器测试依赖 | `npm -C browser/e2e install` |
+| 跑单个测试 | `go test ./<pkg>/...` |
+| 跑全部测试 | `go test ./...` |
+| Lint / 格式化 | `gofmt -l . && go vet ./...` |
+| 构建 | `go build ./...` |
+| wasm 编译检查 | `GOOS=js GOARCH=wasm go build ./...` |
+| 全量检查（提交前跑这个） | `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` |
+
+## 目录
+- `carrier/`：传输载体抽象（帧级）+ 内存 / WS / DataChannel 实现
+- `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、yamux、无缝切换
+- `relay/`：salt-linker 设备侧与好友侧接入、WebRTC 信令（阶段 2）
+- `browser/`：wasm 端到端入口 + Playwright 端到端（阶段 2）
+- `docs/design.md`：架构与协议设计
+- 不要改：`go.sum`（由 go 命令维护，不手改）
+
+## 项目特有约定
+- 纯 Go 核心（`carrier/`、`tunnel/`）不得依赖网络 / PocketBase / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译、便于单测。
+- 会话加密沿用 Noise IK（X25519 + ChaChaPoly + BLAKE2s）；信令加密后走 ws text 帧。
+- 浏览器端：WS 载体用 coder/websocket 的 wasm 实现（内部桥接原生 WebSocket）；WebRTC 直连与原生共用 `relay/` 的 pion/webrtc/v4 路径（pion 自带 js/wasm 实现），策略/重试/重连复用 `relay.RunDirect` / `relay.Manager`，不要在 `browser/` 另写一套直连实现。
+- 浏览器端到端测试：`browser/e2e_test.go` 编译 wasm 并用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑中继→直连切换→断线重连流程；需先 `npm -C browser/e2e install`。
+- 错误处理：返回带上下文的 error；包间用哨兵错误。
+
+## 坑与备注
+- 浏览器 WebSocket 子协议必须是合法 token，不能含 `/`；whip 子协议定为 `wellnet-v1`。
+- Go wasm 的 main 返回值即结束程序；e2e 里不要在 main 末尾用 `select {}` 常驻（会冻结页面事件循环），结果写全局变量后直接返回。
+- Go wasm 里 coder/websocket 的 `CloseNow` 会做 close 握手并等待对端事件；`carrier/ws_close_js.go` 用后台 goroutine 执行它，避免阻塞会话 teardown。
+- wasm 协作调度下，yamux `Stream.Read` 若在 `shutdownCh` 关闭时处于 WAIT 会忙等自旋冻住事件循环；`Session.closeWithErr` 在 `mux.Close()` 前先给 control stream / 活跃 stream 设过期 deadline 并等待 control 读循环退出。
+- 浏览器 WebRTC 直连测试用本地 Chromium 并加 `--disable-features=WebRtcHideLocalIpsWithMdns`、`--no-sandbox`、`--disable-dev-shm-usage`。
+- 调试浏览器 wasm 卡死：`go test ./browser/...` 每次会重编 wasm 并新起 Playwright Chromium（默认 `--remote-debugging-pipe`）；不要靠加 `fmt.Println`/反复重启猜时序（打印会改变调度掩盖问题），应通过 CDP `Debugger.pause` 抓 wasm callFrames 定位（本次即由此发现 yamux `Stream.Read` 自旋）。
+- tunnel 控制消息接收必须非阻塞（当前用无界队列 + signal）：relay 读循环同时喂 KCP binary 帧与控制消息，若控制队列满而阻塞会卡住 yamux SYN/数据，表现为建链控制流超时。
+- 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）直接执行 `../salt-linker/salt-linker`（可用 `SALT_LINKER_BIN` 覆盖）；改 salt-linker 接入后跑 `go test ./relay/...`。
+- `auto` 直连成功但无上层流量时，`CloseRelay` 会等对端首个直连 KCP 包（最多 5s verify 窗口）；测试若要验证中继关闭，先通过流发一次数据。

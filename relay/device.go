@@ -1,0 +1,189 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+
+	"remoon.net/well-net/carrier"
+)
+
+const (
+	linkSubprotocol  = "wshttp"
+	linkSubprotocol2 = "link"
+	whipHandlerPath  = "/api/salt/whip/"
+
+	defaultBackoffMin = time.Second
+	defaultBackoffMax = 30 * time.Second
+)
+
+// DeviceConfig configures the salt-linker device side.
+type DeviceConfig struct {
+	// LinkURL is the full linker link WebSocket URL:
+	// wss://<linker>/api/salt/link/{ep}/{token}.
+	LinkURL string
+	// LinkURLs lists additional linkers to connect to concurrently. LinkURL,
+	// when set, is tried as well.
+	LinkURLs []string
+	// Handler receives each friend carrier accepted on /api/salt/whip/.
+	// It typically runs tunnel.Accept and blocks for the session lifetime.
+	Handler func(ctx context.Context, c carrier.Carrier)
+	// BackoffMin and BackoffMax bound the reconnect delay.
+	BackoffMin time.Duration
+	BackoffMax time.Duration
+}
+
+// ServeDevice keeps the link WebSocket connected to salt-linker, serving the
+// API salt-linker proxies to the device over yamux: HTTP requests arrive as
+// yamux streams, and friend whip upgrades are accepted as tunnel carriers.
+func ServeDevice(ctx context.Context, cfg DeviceConfig) error {
+	urls := deviceLinkURLs(cfg)
+	if len(urls) == 0 {
+		return errors.New("relay: link url is required")
+	}
+	if cfg.Handler == nil {
+		return errors.New("relay: whip handler is required")
+	}
+	if len(urls) == 1 {
+		return serveDeviceLink(ctx, urls[0], cfg)
+	}
+	var wg sync.WaitGroup
+	for _, u := range urls {
+		wg.Add(1)
+		go func(linkURL string) {
+			defer wg.Done()
+			_ = serveDeviceLink(ctx, linkURL, cfg)
+		}(u)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func deviceLinkURLs(cfg DeviceConfig) []string {
+	seen := make(map[string]struct{}, len(cfg.LinkURLs)+1)
+	var urls []string
+	add := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		urls = append(urls, u)
+	}
+	add(cfg.LinkURL)
+	for _, u := range cfg.LinkURLs {
+		add(u)
+	}
+	return urls
+}
+
+func serveDeviceLink(ctx context.Context, linkURL string, cfg DeviceConfig) error {
+	minBackoff := cfg.BackoffMin
+	if minBackoff <= 0 {
+		minBackoff = defaultBackoffMin
+	}
+	maxBackoff := cfg.BackoffMax
+	if maxBackoff <= 0 {
+		maxBackoff = defaultBackoffMax
+	}
+	if maxBackoff < minBackoff {
+		maxBackoff = minBackoff
+	}
+	backoff := minBackoff
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		start := time.Now()
+		_ = serveDeviceOnce(ctx, linkURL, cfg.Handler)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Since(start) >= maxBackoff {
+			backoff = minBackoff
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
+func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.Context, carrier.Carrier)) error {
+	conn, resp, err := websocket.Dial(ctx, linkURL, &websocket.DialOptions{
+		Subprotocols: []string{linkSubprotocol, linkSubprotocol2},
+	})
+	if err != nil {
+		if resp != nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			_ = resp.Body.Close()
+			return fmt.Errorf("relay: link rejected (%d %s): %w", resp.StatusCode, string(body), err)
+		}
+		return fmt.Errorf("relay: dial link: %w", err)
+	}
+	defer conn.CloseNow()
+
+	netConn := websocket.NetConn(ctx, conn, websocket.MessageBinary)
+	sess, err := yamux.Server(netConn, yamuxConfig())
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	stop := context.AfterFunc(ctx, func() {
+		_ = sess.Close()
+		_ = conn.CloseNow()
+	})
+	defer stop()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
+		serveWhip(ctx, w, r, handler)
+	})
+	srv := &http.Server{Handler: mux}
+	err = srv.Serve(sess)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
+
+func serveWhip(ctx context.Context, w http.ResponseWriter, r *http.Request, handler func(context.Context, carrier.Carrier)) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: []string{"*"},
+		Subprotocols:   []string{WhipSubprotocol},
+	})
+	if err != nil {
+		return
+	}
+	c := carrier.NewWSCarrier(conn)
+	defer c.Close()
+	handler(ctx, c)
+}
+
+func yamuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.LogOutput = io.Discard
+	cfg.EnableKeepAlive = true
+	cfg.KeepAliveInterval = 30 * time.Second
+	return cfg
+}
