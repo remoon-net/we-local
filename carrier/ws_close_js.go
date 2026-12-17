@@ -2,7 +2,7 @@
 
 package carrier
 
-import "github.com/coder/websocket"
+import "github.com/shynome/websocket"
 
 // CloseNow on wasm performs the close handshake and waits for the browser's
 // close event. Run it in the background so session teardown never blocks on

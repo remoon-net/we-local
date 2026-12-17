@@ -3,10 +3,10 @@ module remoon.net/well-net
 go 1.27.0
 
 require (
-	github.com/coder/websocket v1.8.16
 	github.com/flynn/noise v1.1.0
 	github.com/hashicorp/yamux v0.1.2
 	github.com/pion/webrtc/v4 v4.2.30
+	github.com/shynome/websocket v1.9.1
 	github.com/xtaci/kcp-go/v5 v5.7.12
 	golang.org/x/crypto v0.61.0
 )

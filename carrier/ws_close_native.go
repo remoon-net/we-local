@@ -2,7 +2,7 @@
 
 package carrier
 
-import "github.com/coder/websocket"
+import "github.com/shynome/websocket"
 
 func closeWS(conn *websocket.Conn) error {
 	return conn.CloseNow()

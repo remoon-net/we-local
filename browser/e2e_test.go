@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/shynome/websocket"
 
 	"remoon.net/well-net/carrier"
 	"remoon.net/well-net/relay"

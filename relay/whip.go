@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/coder/websocket"
+	"github.com/shynome/websocket"
 
 	"remoon.net/well-net/carrier"
 	"remoon.net/well-net/tunnel"

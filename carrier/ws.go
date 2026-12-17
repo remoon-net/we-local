@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/coder/websocket"
+	"github.com/shynome/websocket"
 )
 
 const maxWSFrameSize = 64 << 10

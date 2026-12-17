@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/shynome/websocket"
 
 	"remoon.net/well-net/carrier"
 )
@@ -149,17 +150,41 @@ func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.C
 	}
 	defer sess.Close()
 
+	mux := http.NewServeMux()
+	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
+		serveWhip(ctx, w, r, handler)
+	})
+	var connsMu sync.Mutex
+	conns := make(map[net.Conn]struct{})
+	srv := &http.Server{
+		Handler: mux,
+		ConnState: func(c net.Conn, state http.ConnState) {
+			connsMu.Lock()
+			defer connsMu.Unlock()
+			switch state {
+			case http.StateNew:
+				conns[c] = struct{}{}
+			case http.StateClosed:
+				delete(conns, c)
+			}
+		},
+	}
+
 	stop := context.AfterFunc(ctx, func() {
+		// Expire all link yamux streams before closing the session. Under the
+		// cooperative wasm scheduler a Stream.Read blocked in WAIT spins once
+		// shutdownCh closes, freezing the page.
+		connsMu.Lock()
+		for c := range conns {
+			_ = c.SetDeadline(time.Now())
+		}
+		connsMu.Unlock()
+		_ = srv.Close()
 		_ = sess.Close()
 		_ = conn.CloseNow()
 	})
 	defer stop()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
-		serveWhip(ctx, w, r, handler)
-	})
-	srv := &http.Server{Handler: mux}
 	err = srv.Serve(sess)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
 		return err

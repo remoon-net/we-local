@@ -34,7 +34,7 @@ type Carrier interface {
 - 帧按写入顺序交付（测试用的内存载体保证这一点；DC 载体有序性由 KCP 恢复）。
 - `FrameCarrier`：能区分 text/binary 帧（WS 中继需要，text 帧承载密封后的控制记录）。
 - `TextFrameCarrier`：能写 text 帧。
-- 实现：内存（单测）、WS（coder/websocket，阶段 2）、DataChannel（pion/webrtc，原生与 js/wasm 共用，阶段 2）。
+- 实现：内存（单测）、WS（`github.com/shynome/websocket`，阶段 2/4；coder/websocket fork，浏览器 wasm 可用）、DataChannel（pion/webrtc，原生与 js/wasm 共用，阶段 2）。
 
 ## 3. Noise 握手与 PSK（仅 WS 中继）
 
@@ -126,6 +126,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 - 控制消息发送在 `Session` 内用 `controlSendMu` 串行化，保证并发发送时 record nonce 写入顺序严格递增。
 - 控制消息接收用无界队列（`enqueueControl` / `RecvControl`），读循环不阻塞，避免大量信令帧阻塞同一条 WS 上的 KCP binary 帧。
 - 多 linker：`DeviceConfig.LinkURLs`（兼容 `LinkURL`）为每个 URL 起独立重连循环；好友侧 `DialFailover` 按优先级依次 `DialWhip` + Noise 握手，任一拨号/状态错误/握手失败切下一个。
+- 设备退出：`serveDeviceOnce` 用 `http.Server.ConnState` 记录 link yamux 流（含被 whip hijack 的流），ctx 取消时先给所有流设过期 deadline，再关闭 server / yamux session / WS；否则 wasm 协作调度下 `yamux.Stream.Read` 会在 `shutdownCh` 关闭后自旋冻结页面。
 
 ## 9. WebRTC 直连
 
@@ -140,7 +141,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 ## 10. wasm / 浏览器
 
 - 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
-- WS 载体在 wasm 下由 coder/websocket 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
+- WS 载体在 wasm 下由 `github.com/shynome/websocket` 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
 - `browser/cmd/wellnet-wasm` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
 - `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点（首配时下发 PSK，之后用 PSK 接受连接），用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
 
@@ -150,7 +151,9 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 carrier/   carrier.go, memory.go, ws.go, datachannel.go
 tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go, psk.go
 relay/     device.go, whip.go, direct.go, direct_native.go, direct_js.go, manager.go
-browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
+gateway/   hostname.go, client.go, host.go
+sdk/       cmd/wellnet-wasm/（wasm 入口）, js/index.js（ESM 封装）
+browser/   cmd/wellnet-wasm/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 ```
 
 ## 12. 参数与安全
@@ -182,3 +185,75 @@ browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
   - `auto`（默认）：直连失败/丢失且中继仍开时按指数退避（默认 1s → 30s）后台重试，直到成功或会话结束。
 - `relay.Manager`：持有 `WhipURLs`、`Dial`、`Direct`、`Offerer`、重连退避；`Run(ctx)` 用 `DialFailover` 建链、按策略运行 `RunDirect`、会话结束后自动重建；`Session(ctx)` 等待并返回当前存活会话（重连后是新 session，旧流需上层重试）；`Close()` 停止并关闭当前会话。原生与浏览器 wasm 入口共用。
 - 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）：临时 `--dir` 启动 `../salt-linker/salt-linker`，`superuser create` 后用 PocketBase API 创建 user/device/endpoint 获取 link/whip URL；可用 `SALT_LINKER_BIN` 覆盖二进制路径。
+
+## 15. HTTP 服务访问 SDK（阶段 4）
+
+### 逻辑主机与路由
+
+- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = well.localhost`。
+- 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 2；`<service>` 为最左标签，`<friend>` 为次左标签，其余必须匹配 domain。
+- 每个 HTTP 请求对应一条 yamux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
+
+### Go SDK（`gateway`）
+
+```go
+host, _ := gateway.NewHost(gateway.HostConfig{
+    Services:  map[string]http.Handler{"grafana": handler},
+    Upstreams: map[string]string{"files": "127.0.0.1:9000"},
+})
+go host.ServeSession(ctx, sess)
+
+client, _ := gateway.NewClient(gateway.ClientConfig{
+    Friends: map[string]gateway.SessionSource{"alice": mgr}, // *relay.Manager 即 SessionSource
+})
+resp, _ := client.Do(req) // req.URL = http://grafana.alice.well.localhost/...
+```
+
+- `Client`：`Do(req)` 返回 `*http.Response`（流式 body）；`Handler()` 可作为本地 HTTP 网关挂到 `http.Server`。
+- `Host`：`Handler()` 按 `Host` 的 `<service>` 查表；`NewUpstream(target)` 生成反向代理 handler；`ServeSession(ctx, sess)` 从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
+- 错误：`ErrInvalidHost` / `ErrUnknownFriend` / `ErrUnknownService`；本地 `Handler()` 对应 404/502/504；Host 未知 service 404，上游不可达 502。
+
+### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
+
+- 构建：`GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm`，页面/Node 加载 `wasm_exec.js` 后初始化，Go 设置 `globalThis.WellNet`。
+- 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）再 `select {}`，避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环。
+- 访问方：
+
+```js
+const net = await WellNet.connect({
+  friends: {
+    alice: {
+      whipURLs: ["wss://..."],
+      identity: { private: "<hex>", public: "<hex>" },
+      peerPublic: "<hex>",
+      psk: "<hex>",              // 或 pairingCode: "123456"
+      direct: { policy: "auto" }, // Node 无 RTCPeerConnection 时默认 relay_only
+      offerer: true,              // 默认 true
+    },
+  },
+});
+const res = await net.fetch("http://grafana.alice.well.localhost:8080/dashboard", {
+  method: "POST", headers: { "X-Test": "1" }, body: "data",
+});
+await net.close();
+```
+
+- `net.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
+- 服务方：
+
+```js
+const host = await WellNet.listen({
+  linkURLs: ["wss://.../api/salt/link/{ep}/{token}"],
+  accept: { identity, peerPublic, psk /* 或 pairingCode */, transportMode: "relay+direct" },
+  direct: { policy: "auto" },
+  services: {
+    api: async (req) => new Response("hi " + await req.text(), { status: 200 }),
+    web: "http://127.0.0.1:3000", // JS fetch 转发（Node 可直接访问本机端口）
+  },
+});
+await host.close();
+```
+
+- `listen` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Host.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
+- 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 端无 `RTCPeerConnection`，未显式配置时 `direct.policy` 默认 `relay_only`。
+- 测试：`browser/sdk_e2e_test.go`（Playwright：JS `net.fetch()` 访问 Go host、JS `listen` 暴露 handler 服务）+ `browser/sdk_node_e2e_test.go`（Node wasm：同上并验证 JS 上游转发）。

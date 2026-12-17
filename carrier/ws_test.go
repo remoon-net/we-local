@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/shynome/websocket"
 )
 
 func newWSPair(t *testing.T) (*WSCarrier, *WSCarrier) {

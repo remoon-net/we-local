@@ -95,7 +95,40 @@
       - 依赖：T12
       - 验证：`go test ./relay/...`（真实 salt-linker 策略/双 linker 故障转移/恢复）、`go test ./...` 全量通过（2026-12-16）
 
+## 阶段 4：HTTP 服务访问 SDK（Go + JS）
+- [x] T14 WebSocket 依赖切换为 `github.com/shynome/websocket`
+      - 对应：AC-16
+      - 范围：全部 `github.com/coder/websocket` 引用改为 `github.com/shynome/websocket`；`go.mod` 移出 coder/websocket，引入 shynome/websocket；确认浏览器 wasm 与原生测试均通过
+      - 验收：`go test ./...`、`GOOS=js GOARCH=wasm go build ./...` 通过
+      - 依赖：T13
+      - 验证：`go build ./...`、`GOOS=js GOARCH=wasm go build ./...`、`go test ./carrier/... ./relay/...` 通过（2026-12-17；go.mod 为 github.com/shynome/websocket v1.9.1）
+- [x] T15 Go gateway SDK（Client + Host）
+      - 对应：AC-13
+      - 范围：新增 `gateway/`（`Client`：解析 `<service>.<friend>.<domain>`、`Do`/`Handler`、每请求一条 yamux stream；`Host`：按 service 分发 `http.Handler`/上游反代、`ServeSession`）+ 单测
+      - 验收：`go test ./gateway/...`
+      - 依赖：T14
+      - 验证：`go test ./gateway/...` 通过（2026-12-17；覆盖 GET/POST、headers、body、大 body、上游反代、本地 Handler、未知 friend/host/service 与 host 解析）
+- [x] T16 JS SDK（wasm 桥接 + 服务暴露）
+      - 对应：AC-14、AC-15
+      - 范围：新增 `sdk/cmd/wellnet-wasm`（`WellNet.connect`/`net.fetch`、`WellNet.listen` 暴露服务，syscall/js 桥接 Request/Response 与 JS handler）+ `sdk/js/index.js` 薄 ESM 封装；浏览器/Node 共用
+      - 验收：`GOOS=js GOARCH=wasm go build ./...`、`go test ./browser/...`
+      - 依赖：T15
+      - 验证：`GOOS=js GOARCH=wasm go build ./...` 通过；`go test ./browser/...` 的 Playwright/Node SDK 用例通过（2026-12-17）
+- [x] T17 JS SDK 端到端（Playwright）
+      - 对应：AC-14、AC-15
+      - 范围：`browser/sdk_e2e_test.go`（浏览器 `WellNet.connect` + `net.fetch()` 访问 Go `gateway.Host`；浏览器 `WellNet.listen` 暴露 JS handler 服务并由访客访问）
+      - 验收：`go test ./browser/...`
+      - 依赖：T16
+      - 验证：`go test ./browser/...` 通过（2026-12-17；Playwright `TestSDKBrowserFetchAndListen` 与 Node `TestSDKNodeFetchAndListen`，Node 另覆盖上游 URL 转发）
+- [x] T18 文档与收尾
+      - 对应：AC-16
+      - 范围：`docs/design.md` 补 HTTP SDK / JS SDK / shynome websocket 说明；`AGENTS.md` 补命令与坑；更新任务勾选与验证记录
+      - 验收：全量检查命令通过
+      - 依赖：T17
+      - 验证：`gofmt -l .` 无输出，`go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` 全部通过（2026-12-17）
+
 ## 完成定义
 - [x] 所有 AC 通过
 - [x] `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` 通过
 - [x] 无调试代码、临时文件、被注释掉的代码
+- [x] 阶段 4 新增 AC-13～AC-16 通过
