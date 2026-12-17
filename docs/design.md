@@ -142,7 +142,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 
 - 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
 - WS 载体在 wasm 下由 `github.com/shynome/websocket` 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
-- `browser/cmd/wellnet-wasm` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
+- `browser/cmd/e2e` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
 - `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点（首配时下发 PSK，之后用 PSK 接受连接），用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
 
 ## 11. 目录
@@ -153,7 +153,7 @@ tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go, psk.
 relay/     device.go, whip.go, direct.go, direct_native.go, direct_js.go, manager.go
 gateway/   hostname.go, client.go, host.go
 sdk/       cmd/wellnet-wasm/（wasm 入口）, js/index.js（ESM 封装）
-browser/   cmd/wellnet-wasm/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
+browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 ```
 
 ## 12. 参数与安全
@@ -216,7 +216,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 
 ### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
 
-- 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录；Go 设置 `globalThis.WellNet`。
+- 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
 - 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__wellnetInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - Go 端按文件拆分：`config_js.go`（配置解析）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。

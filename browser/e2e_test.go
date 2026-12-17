@@ -155,7 +155,7 @@ func serveBrowserEcho(ctx context.Context, sess *tunnel.Session, errs chan<- err
 func buildBrowserWasm(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "main.wasm"), "./browser/cmd/wellnet-wasm")
+	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "main.wasm"), "./browser/cmd/e2e")
 	cmd.Dir = ".."
 	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
 	if out, err := cmd.CombinedOutput(); err != nil {
