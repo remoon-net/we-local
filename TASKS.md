@@ -126,6 +126,12 @@
       - 验收：全量检查命令通过
       - 依赖：T17
       - 验证：`gofmt -l .` 无输出，`go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` 全部通过（2026-12-17）
+- [x] T19 统一 Go/JS 节点 API
+      - 对应：AC-13、AC-14、AC-15
+      - 范围：Go `gateway` 统一为 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain})`：`Do`/`Fetch`/`ProxyHandler`/`ServeSession`/`Close`，内部 client/host 不导出）；JS SDK 统一为 `WellNet.create(config)` → `node`（`friends` 出站 + `device` 入站，`device.peers` 支持多好友，移除 `connect`/`listen`）；同步 docs/README/SPEC
+      - 验收：`go test ./gateway/...`、`go test ./browser/...`
+      - 依赖：T18
+      - 验证：`go test ./...`、`go build ./...`、`GOOS=js GOARCH=wasm go build ./...`、`go vet ./...` 通过（2026-12-17；Node SDK 用例验证同一节点同时 `friends`+`device`）
 
 ## 完成定义
 - [x] 所有 AC 通过

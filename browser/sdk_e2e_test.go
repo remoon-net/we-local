@@ -73,7 +73,7 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	host, err := gateway.NewHost(gateway.HostConfig{
+	hostNode, err := gateway.NewNode(gateway.NodeConfig{
 		Services: map[string]http.Handler{
 			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
@@ -84,7 +84,7 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewHost: %v", err)
+		t.Fatalf("NewNode: %v", err)
 	}
 	deviceErr := make(chan error, 1)
 	go func() {
@@ -108,7 +108,7 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 				go func() {
 					_ = relay.RunDirect(sctx, sess, false, relay.DirectConfig{Policy: relay.PolicyRelayOnly})
 				}()
-				_ = host.ServeSession(sctx, sess)
+				_ = hostNode.ServeSession(sctx, sess)
 			},
 			BackoffMin: 20 * time.Millisecond,
 			BackoffMax: 50 * time.Millisecond,
@@ -117,31 +117,30 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 	m.waitLink(t, "ep1", 2*time.Second)
 
 	pageConfig := map[string]any{
+		"visitor1Identity": map[string]string{"private": hex.EncodeToString(visitorID.Private), "public": hex.EncodeToString(visitorID.Public)},
 		"friend1": map[string]any{
 			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep1"},
-			"identity":     map[string]string{"private": hex.EncodeToString(visitorID.Private), "public": hex.EncodeToString(visitorID.Public)},
 			"peerPublic":   hex.EncodeToString(hostID.Public),
 			"pairingCode":  "123456",
-			"direct":       map[string]any{"policy": "relay_only"},
 			"reconnectMin": 20,
 			"reconnectMax": 100,
 		},
+		"jsHostIdentity":    map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
+		"jsVisitorIdentity": map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
 		"friend2": map[string]any{
 			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep-js"},
-			"identity":     map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
 			"peerPublic":   hex.EncodeToString(jsHostID.Public),
 			"pairingCode":  "123456",
-			"direct":       map[string]any{"policy": "relay_only"},
 			"reconnectMin": 20,
 			"reconnectMax": 100,
 		},
-		"hostAccept": map[string]any{
-			"identity":      map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
-			"peerPublic":    hex.EncodeToString(jsVisitorID.Public),
-			"pairingCode":   "123456",
+		"device": map[string]any{
+			"linkURLs":      []string{m.wsURL + "/api/salt/link/ep-js/token-ep-js"},
+			"peers":         map[string]any{"visitor": map[string]any{"public": hex.EncodeToString(jsVisitorID.Public), "pairingCode": "123456"}},
 			"transportMode": "relay",
+			"backoffMin":    20,
+			"backoffMax":    50,
 		},
-		"hostLinkURL": m.wsURL + "/api/salt/link/ep-js/token-ep-js",
 	}
 	cfgJSON, err := json.Marshal(pageConfig)
 	if err != nil {
@@ -167,9 +166,13 @@ setTimeout(() => {
     while (!globalThis.WellNet) { await new Promise((r) => setTimeout(r, 0)); }
     phase("wasm-ready");
     const cfg = window.__wellnetConfig;
-    const net = await WellNet.connect({ friends: { alice: cfg.friend1 } });
+    const node = await WellNet.create({
+      identity: cfg.visitor1Identity,
+      direct: { policy: "relay_only" },
+      friends: { alice: cfg.friend1 },
+    });
     phase("net-connected");
-    const res = await net.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
+    const res = await node.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
       method: "POST",
       headers: { "X-Test": "from-js" },
       body: "js-body",
@@ -178,26 +181,30 @@ setTimeout(() => {
     out.fetchStatus = res.status;
     out.fetchHeader = res.headers.get("x-echo-header") || "";
     out.fetchText = await res.text();
-    await net.close();
+    await node.close();
     phase("net-closed");
 
-    const host = await WellNet.listen({
-      linkURLs: [cfg.hostLinkURL],
-      accept: cfg.hostAccept,
+    const host = await WellNet.create({
+      identity: cfg.jsHostIdentity,
       direct: { policy: "relay_only" },
-      backoffMin: 20,
-      backoffMax: 50,
-      services: {
-        js: async (req) => new Response(
-          "js:" + req.method + ":" + new URL(req.url).pathname + ":" + await req.text(),
-          { status: 201, headers: { "x-js": "yes" } },
-        ),
+      device: {
+        ...cfg.device,
+        services: {
+          js: async (req) => new Response(
+            "js:" + req.method + ":" + new URL(req.url).pathname + ":" + await req.text(),
+            { status: 201, headers: { "x-js": "yes" } },
+          ),
+        },
       },
     });
     phase("listen-started");
-    const net2 = await WellNet.connect({ friends: { bob: cfg.friend2 } });
+    const visitor = await WellNet.create({
+      identity: cfg.jsVisitorIdentity,
+      direct: { policy: "relay_only" },
+      friends: { bob: cfg.friend2 },
+    });
     phase("net2-connected");
-    const res2 = await net2.fetch("http://js.bob.well.localhost/test", {
+    const res2 = await visitor.fetch("http://js.bob.well.localhost/test", {
       method: "POST",
       body: "host-body",
     });
@@ -207,7 +214,7 @@ setTimeout(() => {
     phase("fetch2-body-read");
     out.hostText = await res2.text();
     phase("fetch2-body-done");
-    await net2.close();
+    await visitor.close();
     phase("net2-closed");
     await host.close();
     phase("host-closed");

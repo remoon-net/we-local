@@ -1,5 +1,5 @@
 // Thin ESM facade over the well-net wasm SDK (globalThis.WellNet).
-// Load wellnet.wasm and wasm_exec.js first; see docs/design.md.
+// Load wellnet.wasm and wasm_exec.js first; see sdk/js/README.md.
 const api = () => {
   if (!globalThis.WellNet) {
     throw new Error('well-net: load wellnet.wasm and wasm_exec.js first');
@@ -7,12 +7,8 @@ const api = () => {
   return globalThis.WellNet;
 };
 
-export function connect(config) {
-  return api().connect(config);
+export function create(config) {
+  return api().create(config);
 }
 
-export function listen(config) {
-  return api().listen(config);
-}
-
-export default { connect, listen };
+export default { create };

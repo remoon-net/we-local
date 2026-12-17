@@ -7,18 +7,13 @@ import (
 	"time"
 )
 
-var (
-	connectFunc js.Func
-	listenFunc  js.Func
-)
+var createFunc js.Func
 
 func main() {
-	connectFunc = js.FuncOf(connect)
-	listenFunc = js.FuncOf(listen)
+	createFunc = js.FuncOf(create)
 
 	api := js.Global().Get("Object").New()
-	api.Set("connect", connectFunc)
-	api.Set("listen", listenFunc)
+	api.Set("create", createFunc)
 	js.Global().Set("WellNet", api)
 
 	// Keep the runtime alive without tripping wasm's single-thread deadlock

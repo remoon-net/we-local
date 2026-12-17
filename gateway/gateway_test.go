@@ -74,12 +74,12 @@ func newTestSessionPair(t *testing.T) (dialSess, acceptSess *tunnel.Session) {
 	return dialSess, acceptSess
 }
 
-func startHost(t *testing.T, host *Host, sess *tunnel.Session) (context.CancelFunc, <-chan error) {
+func startNode(t *testing.T, node *Node, sess *tunnel.Session) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- host.ServeSession(ctx, sess)
+		errCh <- node.ServeSession(ctx, sess)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -100,7 +100,10 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	host, err := NewHost(HostConfig{
+	node, err := NewNode(NodeConfig{
+		Friends: map[string]SessionSource{
+			"alice": staticSource{sess: dialSess},
+		},
 		Services: map[string]http.Handler{
 			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
@@ -116,26 +119,17 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewHost: %v", err)
+		t.Fatalf("NewNode: %v", err)
 	}
-	startHost(t, host, acceptSess)
-
-	client, err := NewClient(ClientConfig{
-		Friends: map[string]SessionSource{
-			"alice": staticSource{sess: dialSess},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	defer client.Close()
+	startNode(t, node, acceptSess)
+	defer node.Close()
 
 	req, err := http.NewRequest(http.MethodPost, "http://echo.alice.well.localhost:8080/hello?x=1", strings.NewReader("payload"))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("X-Req", "value")
-	resp, err := client.Do(req)
+	resp, err := node.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}
@@ -157,7 +151,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("X-Multi = %v, want [a b]", got)
 	}
 
-	upResp, err := client.Do(mustRequest(t, http.MethodGet, "http://up.alice.well.localhost/path?q=1", nil))
+	upResp, err := node.Do(mustRequest(t, http.MethodGet, "http://up.alice.well.localhost/path?q=1", nil))
 	if err != nil {
 		t.Fatalf("Do upstream: %v", err)
 	}
@@ -171,7 +165,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 	}
 
 	large := bytes.Repeat([]byte("0123456789abcdef"), 16<<10)
-	largeResp, err := client.Do(mustRequest(t, http.MethodPost, "http://echo.alice.well.localhost/big", bytes.NewReader(large)))
+	largeResp, err := node.Do(mustRequest(t, http.MethodPost, "http://echo.alice.well.localhost/big", bytes.NewReader(large)))
 	if err != nil {
 		t.Fatalf("Do large: %v", err)
 	}
@@ -187,7 +181,8 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 
 func TestClientErrors(t *testing.T) {
 	dialSess, acceptSess := newTestSessionPair(t)
-	host, err := NewHost(HostConfig{
+	node, err := NewNode(NodeConfig{
+		Friends: map[string]SessionSource{"alice": staticSource{sess: dialSess}},
 		Services: map[string]http.Handler{
 			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, "ok")
@@ -195,24 +190,18 @@ func TestClientErrors(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewHost: %v", err)
+		t.Fatalf("NewNode: %v", err)
 	}
-	startHost(t, host, acceptSess)
-	client, err := NewClient(ClientConfig{
-		Friends: map[string]SessionSource{"alice": staticSource{sess: dialSess}},
-	})
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	defer client.Close()
+	startNode(t, node, acceptSess)
+	defer node.Close()
 
-	if _, err := client.Do(mustRequest(t, http.MethodGet, "http://echo.bob.well.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.bob.well.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
 		t.Fatalf("unknown friend err = %v, want ErrUnknownFriend", err)
 	}
-	if _, err := client.Do(mustRequest(t, http.MethodGet, "http://echo.well.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.well.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
 		t.Fatalf("invalid host err = %v, want ErrInvalidHost", err)
 	}
-	resp, err := client.Do(mustRequest(t, http.MethodGet, "http://missing.alice.well.localhost/", nil))
+	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://missing.alice.well.localhost/", nil))
 	if err != nil {
 		t.Fatalf("missing service Do: %v", err)
 	}
@@ -225,7 +214,8 @@ func TestClientErrors(t *testing.T) {
 
 func TestClientHandler(t *testing.T) {
 	dialSess, acceptSess := newTestSessionPair(t)
-	host, err := NewHost(HostConfig{
+	node, err := NewNode(NodeConfig{
+		Friends: map[string]SessionSource{"alice": staticSource{sess: dialSess}},
 		Services: map[string]http.Handler{
 			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, "handler:"+r.URL.Path)
@@ -233,21 +223,15 @@ func TestClientHandler(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewHost: %v", err)
+		t.Fatalf("NewNode: %v", err)
 	}
-	startHost(t, host, acceptSess)
-	client, err := NewClient(ClientConfig{
-		Friends: map[string]SessionSource{"alice": staticSource{sess: dialSess}},
-	})
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	defer client.Close()
+	startNode(t, node, acceptSess)
+	defer node.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "http://localhost/via-handler", nil)
 	req.Host = "echo.alice.well.localhost:8080"
 	rec := httptest.NewRecorder()
-	client.Handler().ServeHTTP(rec, req)
+	node.ProxyHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%q", rec.Code, rec.Body.String())
 	}
@@ -258,7 +242,7 @@ func TestClientHandler(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "http://localhost/x", nil)
 	req.Host = "echo.bob.well.localhost:8080"
 	rec = httptest.NewRecorder()
-	client.Handler().ServeHTTP(rec, req)
+	node.ProxyHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown friend handler status = %d, want 404", rec.Code)
 	}

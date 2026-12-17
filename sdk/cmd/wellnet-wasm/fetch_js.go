@@ -20,18 +20,26 @@ import (
 	"remoon.net/well-net/tunnel"
 )
 
-type netHandle struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	client   *gateway.Client
-	managers []*relay.Manager
-	closeFn  sync.Once
+type nodeHandle struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	node        *gateway.Node
+	managers    []*relay.Manager
+	deviceErrCh <-chan error
+	closeOnce   sync.Once
+	closeDone   chan struct{}
+	closeErr    error
 }
 
-func connect(this js.Value, args []js.Value) any {
+type friendInit struct {
+	name string
+	cfg  relay.ManagerConfig
+}
+
+func create(this js.Value, args []js.Value) any {
 	return promise(func() (js.Value, error) {
 		if len(args) == 0 || args[0].IsUndefined() || args[0].IsNull() || args[0].Type() != js.TypeObject {
-			return js.Undefined(), errors.New("wellnet: connect config object is required")
+			return js.Undefined(), errors.New("wellnet: create config object is required")
 		}
 		cfg := args[0]
 		domain := ""
@@ -41,49 +49,100 @@ func connect(this js.Value, args []js.Value) any {
 			}
 			domain = v.String()
 		}
-		friendsObj := cfg.Get("friends")
-		if friendsObj.IsUndefined() || friendsObj.IsNull() || friendsObj.Type() != js.TypeObject {
-			return js.Undefined(), errors.New("wellnet: friends object is required")
+		nodeIdentity, hasIdentity, err := parseOptionalIdentity(cfg.Get("identity"))
+		if err != nil {
+			return js.Undefined(), err
 		}
-		names := js.Global().Get("Object").Call("keys", friendsObj)
-		if names.Length() == 0 {
-			return js.Undefined(), errors.New("wellnet: friends object is empty")
+		defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
+		if err != nil {
+			return js.Undefined(), err
 		}
 
-		ctx, cancel := context.WithCancel(context.Background())
-		managers := make([]*relay.Manager, 0, names.Length())
-		sources := make(map[string]gateway.SessionSource, names.Length())
-		cleanup := func() {
-			cancel()
+		var friendInits []friendInit
+		if friendsObj := cfg.Get("friends"); !friendsObj.IsUndefined() && !friendsObj.IsNull() {
+			if friendsObj.Type() != js.TypeObject {
+				return js.Undefined(), errors.New("wellnet: friends must be an object")
+			}
+			names := js.Global().Get("Object").Call("keys", friendsObj)
+			for i := 0; i < names.Length(); i++ {
+				name := names.Index(i).String()
+				mcfg, err := parseFriendConfig(name, friendsObj.Get(name), nodeIdentity, hasIdentity, defaultDirect)
+				if err != nil {
+					return js.Undefined(), err
+				}
+				friendInits = append(friendInits, friendInit{name: name, cfg: mcfg})
+			}
+		}
+
+		var device *deviceConfig
+		if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
+			device, err = parseDeviceConfig(deviceValue, nodeIdentity, hasIdentity, defaultDirect)
+			if err != nil {
+				return js.Undefined(), err
+			}
+		}
+		if len(friendInits) == 0 && device == nil {
+			return js.Undefined(), errors.New("wellnet: create requires friends or device")
+		}
+
+		managers := make([]*relay.Manager, 0, len(friendInits))
+		sources := make(map[string]gateway.SessionSource, len(friendInits))
+		for _, init := range friendInits {
+			mgr, err := relay.NewManager(init.cfg)
+			if err != nil {
+				for _, m := range managers {
+					_ = m.Close()
+				}
+				return js.Undefined(), fmt.Errorf("wellnet: friend %q: %w", init.name, err)
+			}
+			managers = append(managers, mgr)
+			sources[init.name] = mgr
+		}
+		var services map[string]http.Handler
+		if device != nil {
+			services = device.services
+		}
+		node, err := gateway.NewNode(gateway.NodeConfig{
+			Domain:   domain,
+			Friends:  sources,
+			Services: services,
+		})
+		if err != nil {
 			for _, m := range managers {
 				_ = m.Close()
 			}
+			return js.Undefined(), err
 		}
-		for i := 0; i < names.Length(); i++ {
-			name := names.Index(i).String()
-			mcfg, err := parseFriendConfig(name, friendsObj.Get(name))
-			if err != nil {
-				cleanup()
-				return js.Undefined(), err
+		ctx, cancel := context.WithCancel(context.Background())
+
+		var deviceErrCh <-chan error
+		if device != nil {
+			devCfg := relay.DeviceConfig{
+				LinkURLs:   device.linkURLs,
+				Handler:    device.handler(node),
+				BackoffMin: device.backoffMin,
+				BackoffMax: device.backoffMax,
 			}
-			mgr, err := relay.NewManager(mcfg)
-			if err != nil {
-				cleanup()
-				return js.Undefined(), fmt.Errorf("wellnet: friend %q: %w", name, err)
-			}
-			managers = append(managers, mgr)
-			sources[name] = mgr
+			errCh := make(chan error, 1)
+			deviceErrCh = errCh
+			go func() {
+				errCh <- relay.ServeDevice(ctx, devCfg)
+			}()
+		}
+		for _, mgr := range managers {
 			go func(m *relay.Manager) {
 				_ = m.Run(ctx)
 			}(mgr)
 		}
-		client, err := gateway.NewClient(gateway.ClientConfig{Domain: domain, Friends: sources})
-		if err != nil {
-			cleanup()
-			return js.Undefined(), err
-		}
-		h := &netHandle{ctx: ctx, cancel: cancel, client: client, managers: managers}
 
+		h := &nodeHandle{
+			ctx:         ctx,
+			cancel:      cancel,
+			node:        node,
+			managers:    managers,
+			deviceErrCh: deviceErrCh,
+			closeDone:   make(chan struct{}),
+		}
 		obj := js.Global().Get("Object").New()
 		obj.Set("fetch", js.FuncOf(h.fetch))
 		obj.Set("close", js.FuncOf(h.close))
@@ -91,7 +150,18 @@ func connect(this js.Value, args []js.Value) any {
 	})
 }
 
-func parseFriendConfig(name string, v js.Value) (relay.ManagerConfig, error) {
+func parseOptionalIdentity(v js.Value) (tunnel.Identity, bool, error) {
+	if v.IsUndefined() || v.IsNull() {
+		return tunnel.Identity{}, false, nil
+	}
+	id, err := parseIdentity(v)
+	if err != nil {
+		return tunnel.Identity{}, false, err
+	}
+	return id, true, nil
+}
+
+func parseFriendConfig(name string, v js.Value, nodeIdentity tunnel.Identity, hasNodeIdentity bool, defaultDirect relay.DirectConfig) (relay.ManagerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q config must be an object", name)
 	}
@@ -102,9 +172,16 @@ func parseFriendConfig(name string, v js.Value) (relay.ManagerConfig, error) {
 	if len(whipURLs) == 0 {
 		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q requires whipURLs", name)
 	}
-	identity, err := parseIdentity(v.Get("identity"))
-	if err != nil {
-		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q: %w", name, err)
+	var identity tunnel.Identity
+	if iv := v.Get("identity"); !iv.IsUndefined() && !iv.IsNull() {
+		identity, err = parseIdentity(iv)
+		if err != nil {
+			return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q: %w", name, err)
+		}
+	} else if hasNodeIdentity {
+		identity = nodeIdentity
+	} else {
+		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q requires identity (or node-level identity)", name)
 	}
 	peerPublic, err := decodeHex(v.Get("peerPublic"), "peerPublic")
 	if err != nil {
@@ -128,9 +205,12 @@ func parseFriendConfig(name string, v js.Value) (relay.ManagerConfig, error) {
 	if err != nil {
 		return relay.ManagerConfig{}, err
 	}
-	direct, err := parseDirectConfig(v.Get("direct"))
-	if err != nil {
-		return relay.ManagerConfig{}, err
+	direct := defaultDirect
+	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
+		direct, err = parseDirectConfig(dv)
+		if err != nil {
+			return relay.ManagerConfig{}, err
+		}
 	}
 	offerer := true
 	if of := v.Get("offerer"); !of.IsUndefined() && !of.IsNull() {
@@ -163,13 +243,13 @@ func parseFriendConfig(name string, v js.Value) (relay.ManagerConfig, error) {
 	}, nil
 }
 
-func (h *netHandle) fetch(this js.Value, args []js.Value) any {
+func (h *nodeHandle) fetch(this js.Value, args []js.Value) any {
 	return promise(func() (js.Value, error) {
 		req, err := buildHTTPRequest(h.ctx, args)
 		if err != nil {
 			return js.Undefined(), err
 		}
-		resp, err := h.client.Do(req)
+		resp, err := h.node.Do(req)
 		if err != nil {
 			return js.Undefined(), err
 		}
@@ -178,15 +258,30 @@ func (h *netHandle) fetch(this js.Value, args []js.Value) any {
 	})
 }
 
-func (h *netHandle) close(this js.Value, args []js.Value) any {
-	h.closeFn.Do(func() {
-		h.cancel()
-		for _, m := range h.managers {
-			_ = m.Close()
+func (h *nodeHandle) close(this js.Value, args []js.Value) any {
+	return promise(func() (js.Value, error) {
+		h.closeOnce.Do(func() {
+			go func() {
+				h.cancel()
+				for _, m := range h.managers {
+					_ = m.Close()
+				}
+				_ = h.node.Close()
+				if h.deviceErrCh != nil {
+					err := <-h.deviceErrCh
+					if err != nil && !errors.Is(err, context.Canceled) {
+						h.closeErr = err
+					}
+				}
+				close(h.closeDone)
+			}()
+		})
+		<-h.closeDone
+		if h.closeErr != nil {
+			return js.Undefined(), h.closeErr
 		}
-		_ = h.client.Close()
+		return js.Undefined(), nil
 	})
-	return js.Undefined()
 }
 
 func buildHTTPRequest(ctx context.Context, args []js.Value) (*http.Request, error) {

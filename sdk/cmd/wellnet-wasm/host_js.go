@@ -3,14 +3,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"syscall/js"
 	"time"
 
@@ -20,128 +21,160 @@ import (
 	"remoon.net/well-net/tunnel"
 )
 
-func listen(this js.Value, args []js.Value) any {
-	return promise(func() (js.Value, error) {
-		if len(args) == 0 || args[0].IsUndefined() || args[0].IsNull() || args[0].Type() != js.TypeObject {
-			return js.Undefined(), errors.New("wellnet: listen config object is required")
-		}
-		cfg := args[0]
-		domain := ""
-		if v := cfg.Get("domain"); !v.IsUndefined() && !v.IsNull() {
-			if v.Type() != js.TypeString {
-				return js.Undefined(), errors.New("wellnet: domain must be a string")
-			}
-			domain = v.String()
-		}
-		linkURLs, err := fieldStringList(cfg, "linkURLs", "linkURL")
-		if err != nil {
-			return js.Undefined(), err
-		}
-		if len(linkURLs) == 0 {
-			return js.Undefined(), errors.New("wellnet: linkURLs is required")
-		}
-		acceptCfg, err := parseAcceptConfig(cfg.Get("accept"))
-		if err != nil {
-			return js.Undefined(), err
-		}
-		directCfg, err := parseDirectConfig(cfg.Get("direct"))
-		if err != nil {
-			return js.Undefined(), err
-		}
-		backoffMin, err := parseBackoff(cfg, "backoffMin", 0)
-		if err != nil {
-			return js.Undefined(), err
-		}
-		backoffMax, err := parseBackoff(cfg, "backoffMax", 0)
-		if err != nil {
-			return js.Undefined(), err
-		}
-		services, err := parseServices(cfg.Get("services"))
-		if err != nil {
-			return js.Undefined(), err
-		}
-		host, err := gateway.NewHost(gateway.HostConfig{
-			Domain:   domain,
-			Services: services,
-		})
-		if err != nil {
-			return js.Undefined(), err
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		handler := func(hctx context.Context, c carrier.Carrier) {
-			sess, err := tunnel.Accept(hctx, c, acceptCfg)
-			if err != nil {
-				return
-			}
-			defer sess.Close()
-
-			sctx, scancel := context.WithCancel(hctx)
-			defer scancel()
-			go func() {
-				_ = relay.RunDirect(sctx, sess, false, directCfg)
-			}()
-			_ = host.ServeSession(sctx, sess)
-		}
-		devCfg := relay.DeviceConfig{
-			LinkURLs:   linkURLs,
-			Handler:    handler,
-			BackoffMin: backoffMin,
-			BackoffMax: backoffMax,
-		}
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- relay.ServeDevice(ctx, devCfg)
-		}()
-
-		h := &listenHandle{cancel: cancel, errCh: errCh, done: make(chan struct{})}
-		obj := js.Global().Get("Object").New()
-		obj.Set("close", js.FuncOf(h.close))
-		return obj, nil
-	})
+type deviceConfig struct {
+	linkURLs   []string
+	accept     tunnel.AcceptConfig
+	direct     relay.DirectConfig
+	backoffMin time.Duration
+	backoffMax time.Duration
+	services   map[string]http.Handler
 }
 
-func parseAcceptConfig(v js.Value) (tunnel.AcceptConfig, error) {
-	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return tunnel.AcceptConfig{}, errors.New("wellnet: accept config object is required")
-	}
-	identity, err := parseIdentity(v.Get("identity"))
-	if err != nil {
-		return tunnel.AcceptConfig{}, err
-	}
-	peerPublic, err := decodeHex(v.Get("peerPublic"), "accept.peerPublic")
-	if err != nil {
-		return tunnel.AcceptConfig{}, err
-	}
-	if len(peerPublic) == 0 {
-		return tunnel.AcceptConfig{}, errors.New("wellnet: accept.peerPublic is required")
-	}
-	psk, err := decodeHex(v.Get("psk"), "accept.psk")
-	if err != nil {
-		return tunnel.AcceptConfig{}, err
-	}
-	pairingCode := ""
-	if pc := v.Get("pairingCode"); !pc.IsUndefined() && !pc.IsNull() {
-		if pc.Type() != js.TypeString {
-			return tunnel.AcceptConfig{}, errors.New("wellnet: accept.pairingCode must be a string")
+func (d *deviceConfig) handler(node *gateway.Node) func(context.Context, carrier.Carrier) {
+	return func(hctx context.Context, c carrier.Carrier) {
+		sess, err := tunnel.Accept(hctx, c, d.accept)
+		if err != nil {
+			return
 		}
-		pairingCode = pc.String()
+		defer sess.Close()
+
+		sctx, scancel := context.WithCancel(hctx)
+		defer scancel()
+		go func() {
+			_ = relay.RunDirect(sctx, sess, false, d.direct)
+		}()
+		_ = node.ServeSession(sctx, sess)
+	}
+}
+
+type inboundPeer struct {
+	public      []byte
+	psk         []byte
+	pairingCode string
+}
+
+func parseDeviceConfig(v js.Value, identity tunnel.Identity, hasIdentity bool, defaultDirect relay.DirectConfig) (*deviceConfig, error) {
+	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
+		return nil, errors.New("wellnet: device config object is required")
+	}
+	if !hasIdentity {
+		return nil, errors.New("wellnet: device requires node-level identity")
+	}
+	linkURLs, err := fieldStringList(v, "linkURLs", "linkURL")
+	if err != nil {
+		return nil, err
+	}
+	if len(linkURLs) == 0 {
+		return nil, errors.New("wellnet: device.linkURLs is required")
+	}
+	peersObj := v.Get("peers")
+	if peersObj.IsUndefined() || peersObj.IsNull() || peersObj.Type() != js.TypeObject {
+		return nil, errors.New("wellnet: device.peers object is required")
+	}
+	names := js.Global().Get("Object").Call("keys", peersObj)
+	if names.Length() == 0 {
+		return nil, errors.New("wellnet: device.peers object is empty")
+	}
+	peers := make([]inboundPeer, 0, names.Length())
+	for i := 0; i < names.Length(); i++ {
+		name := names.Index(i).String()
+		pv := peersObj.Get(name)
+		if pv.IsUndefined() || pv.IsNull() || pv.Type() != js.TypeObject {
+			return nil, fmt.Errorf("wellnet: device.peers.%s must be an object", name)
+		}
+		public, err := decodeHex(pv.Get("public"), "device.peers."+name+".public")
+		if err != nil {
+			return nil, err
+		}
+		if len(public) == 0 {
+			return nil, fmt.Errorf("wellnet: device.peers.%s.public is required", name)
+		}
+		psk, err := decodeHex(pv.Get("psk"), "device.peers."+name+".psk")
+		if err != nil {
+			return nil, err
+		}
+		if len(psk) > 0 && len(psk) != tunnel.PSKSize {
+			return nil, fmt.Errorf("wellnet: device.peers.%s.psk must be %d bytes", name, tunnel.PSKSize)
+		}
+		pairingCode := ""
+		if pc := pv.Get("pairingCode"); !pc.IsUndefined() && !pc.IsNull() {
+			if pc.Type() != js.TypeString {
+				return nil, fmt.Errorf("wellnet: device.peers.%s.pairingCode must be a string", name)
+			}
+			pairingCode = pc.String()
+		}
+		if len(psk) == 0 && pairingCode == "" {
+			return nil, fmt.Errorf("wellnet: device.peers.%s requires psk or pairingCode", name)
+		}
+		peers = append(peers, inboundPeer{public: public, psk: psk, pairingCode: pairingCode})
+	}
+	services, err := parseServices(v.Get("services"))
+	if err != nil {
+		return nil, err
 	}
 	transportMode, err := parseTransportMode(v.Get("transportMode"))
 	if err != nil {
-		return tunnel.AcceptConfig{}, err
+		return nil, err
 	}
-	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "accept.handshakeTimeout", 10*time.Second)
+	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "device.handshakeTimeout", 10*time.Second)
 	if err != nil {
-		return tunnel.AcceptConfig{}, err
+		return nil, err
 	}
-	return tunnel.AcceptConfig{
+	direct := defaultDirect
+	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
+		direct, err = parseDirectConfig(dv)
+		if err != nil {
+			return nil, err
+		}
+	}
+	backoffMin, err := parseBackoff(v, "backoffMin", 0)
+	if err != nil {
+		return nil, err
+	}
+	backoffMax, err := parseBackoff(v, "backoffMax", 0)
+	if err != nil {
+		return nil, err
+	}
+
+	keyTag := tunnel.KeyTag(identity.Public)
+	verify := func(peerStatic []byte, pairingCode string) ([]byte, error) {
+		for _, peer := range peers {
+			if !bytes.Equal(peer.public, peerStatic) {
+				continue
+			}
+			if len(peer.psk) > 0 {
+				return append([]byte(nil), peer.psk...), nil
+			}
+			if len(peer.pairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.pairingCode), []byte(pairingCode)) == 1 {
+				return nil, nil
+			}
+			return nil, tunnel.ErrPairing
+		}
+		return nil, tunnel.ErrPairing
+	}
+	resolve := func(tag [8]byte) (tunnel.AcceptTarget, bool) {
+		if tag != keyTag {
+			return tunnel.AcceptTarget{}, false
+		}
+		return tunnel.AcceptTarget{
+			Identity:      identity,
+			TransportMode: transportMode,
+			Verify:        verify,
+		}, true
+	}
+	acceptCfg := tunnel.AcceptConfig{
 		Identity:         identity,
-		PeerPublic:       peerPublic,
-		PSK:              psk,
-		PairingCode:      pairingCode,
 		TransportMode:    transportMode,
 		HandshakeTimeout: handshakeTimeout,
+		Resolve:          resolve,
+	}
+	return &deviceConfig{
+		linkURLs:   linkURLs,
+		accept:     acceptCfg,
+		direct:     direct,
+		backoffMin: backoffMin,
+		backoffMax: backoffMax,
+		services:   services,
 	}, nil
 }
 
@@ -171,31 +204,6 @@ func parseServices(v js.Value) (map[string]http.Handler, error) {
 		}
 	}
 	return services, nil
-}
-
-type listenHandle struct {
-	cancel   context.CancelFunc
-	errCh    <-chan error
-	once     sync.Once
-	done     chan struct{}
-	closeErr error
-}
-
-func (h *listenHandle) close(this js.Value, args []js.Value) any {
-	h.once.Do(func() {
-		go func() {
-			h.cancel()
-			h.closeErr = <-h.errCh
-			close(h.done)
-		}()
-	})
-	return promise(func() (js.Value, error) {
-		<-h.done
-		if h.closeErr != nil && !errors.Is(h.closeErr, context.Canceled) {
-			return js.Undefined(), h.closeErr
-		}
-		return js.Undefined(), nil
-	})
 }
 
 type handlerResult struct {

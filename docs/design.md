@@ -197,63 +197,53 @@ browser/   cmd/wellnet-wasm/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_t
 ### Go SDK（`gateway`）
 
 ```go
-host, _ := gateway.NewHost(gateway.HostConfig{
+node, _ := gateway.NewNode(gateway.NodeConfig{
+    Friends:   map[string]gateway.SessionSource{"alice": mgr}, // *relay.Manager 即 SessionSource
     Services:  map[string]http.Handler{"grafana": handler},
     Upstreams: map[string]string{"files": "127.0.0.1:9000"},
 })
-go host.ServeSession(ctx, sess)
-
-client, _ := gateway.NewClient(gateway.ClientConfig{
-    Friends: map[string]gateway.SessionSource{"alice": mgr}, // *relay.Manager 即 SessionSource
-})
-resp, _ := client.Do(req) // req.URL = http://grafana.alice.well.localhost/...
+go node.ServeSession(ctx, sess)
+resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 ```
 
-- `Client`：`Do(req)` 返回 `*http.Response`（流式 body）；`Handler()` 可作为本地 HTTP 网关挂到 `http.Server`。
-- `Host`：`Handler()` 按 `Host` 的 `<service>` 查表；`NewUpstream(target)` 生成反向代理 handler；`ServeSession(ctx, sess)` 从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
-- 错误：`ErrInvalidHost` / `ErrUnknownFriend` / `ErrUnknownService`；本地 `Handler()` 对应 404/502/504；Host 未知 service 404，上游不可达 502。
+- `Node` 统一双向能力：
+  - `Do(req)` / `Fetch(ctx, url)`：返回 `*http.Response`（流式 body）；`ProxyHandler()` 可作为本地 HTTP 网关挂到 `http.Server`。
+  - `ServeSession(ctx, sess)`：按 `<service>` 查表分发 `http.Handler` / 上游反代；从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
+  - `Close()`：释放 transport。
+  - `NewUpstream(target)`：生成反向代理 handler。
+- 内部 `client` / `host` 不单独导出；一个配置里 `Friends` 和 `Services`/`Upstreams` 可同时存在。
+- 错误：`ErrInvalidHost` / `ErrUnknownFriend` / `ErrUnknownService`；本地 `ProxyHandler()` 对应 404/502/504；未知 service 404，上游不可达 502。
 
 ### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
 
 - 构建：`GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm`，页面/Node 加载 `wasm_exec.js` 后初始化，Go 设置 `globalThis.WellNet`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）再 `select {}`，避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环。
-- 访问方：
+- 统一入口 `WellNet.create(config)` 返回 `node`，同时支持 `friends`（出站）与 `device`（入站）：
 
 ```js
-const net = await WellNet.connect({
+const node = await WellNet.create({
+  identity: { private: "<hex>", public: "<hex>" },
+  direct: { policy: "auto" }, // Node 无 RTCPeerConnection 时默认 relay_only
   friends: {
-    alice: {
-      whipURLs: ["wss://..."],
-      identity: { private: "<hex>", public: "<hex>" },
-      peerPublic: "<hex>",
-      psk: "<hex>",              // 或 pairingCode: "123456"
-      direct: { policy: "auto" }, // Node 无 RTCPeerConnection 时默认 relay_only
-      offerer: true,              // 默认 true
+    alice: { whipURLs: ["wss://..."], peerPublic: "<hex>", psk: "<hex>" },
+  },
+  device: {
+    linkURLs: ["wss://.../api/salt/link/{ep}/{token}"],
+    peers: { bob: { public: "<hex>", pairingCode: "123456" } },
+    services: {
+      api: async (req) => new Response("hi " + await req.text(), { status: 200 }),
+      web: "http://127.0.0.1:3000", // JS fetch 转发（Node 可直接访问本机端口）
     },
   },
 });
-const res = await net.fetch("http://grafana.alice.well.localhost:8080/dashboard", {
-  method: "POST", headers: { "X-Test": "1" }, body: "data",
-});
-await net.close();
+const res = await node.fetch("http://api.alice.well.localhost:8080/dashboard", { method: "POST", body: "data" });
+await node.close();
 ```
 
-- `net.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
-- 服务方：
-
-```js
-const host = await WellNet.listen({
-  linkURLs: ["wss://.../api/salt/link/{ep}/{token}"],
-  accept: { identity, peerPublic, psk /* 或 pairingCode */, transportMode: "relay+direct" },
-  direct: { policy: "auto" },
-  services: {
-    api: async (req) => new Response("hi " + await req.text(), { status: 200 }),
-    web: "http://127.0.0.1:3000", // JS fetch 转发（Node 可直接访问本机端口）
-  },
-});
-await host.close();
-```
-
-- `listen` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Host.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
+- `node.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
+- `device.peers` 支持多个入站好友：通过 `tunnel.AcceptConfig.Resolve`（按节点公钥 `KeyTag`）+ `Verify`（按 peer static key 查表校验 `psk`/`pairingCode`）实现。
+- `device` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Node.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
+- `node.close()` 返回 Promise，取消所有 Manager、关闭会话/设备连接与 transport。
 - 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 端无 `RTCPeerConnection`，未显式配置时 `direct.policy` 默认 `relay_only`。
-- 测试：`browser/sdk_e2e_test.go`（Playwright：JS `net.fetch()` 访问 Go host、JS `listen` 暴露 handler 服务）+ `browser/sdk_node_e2e_test.go`（Node wasm：同上并验证 JS 上游转发）。
+- 测试：`browser/sdk_e2e_test.go`（Playwright：`create` + `node.fetch()` 访问 Go 节点、`create({device})` 暴露 handler）+ `browser/sdk_node_e2e_test.go`（Node wasm：同一节点同时 `friends` + `device`，验证 `fetch`、handler 与上游转发）。
+- 面向使用者的完整 API/配置说明见 [`sdk/js/README.md`](../sdk/js/README.md)。

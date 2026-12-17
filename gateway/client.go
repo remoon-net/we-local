@@ -18,24 +18,24 @@ type SessionSource interface {
 	Session(ctx context.Context) (*tunnel.Session, error)
 }
 
-// ClientConfig configures a visitor-side gateway client.
-type ClientConfig struct {
+// clientConfig configures the outbound side of a gateway Node.
+type clientConfig struct {
 	// Domain is the logical suffix; empty means DefaultDomain.
 	Domain string
 	// Friends maps <friend> labels to their session sources.
 	Friends map[string]SessionSource
 }
 
-// Client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
+// client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
 // requests over yamux streams of the friend's tunnel session.
-type Client struct {
+type client struct {
 	domain    string
 	friends   map[string]SessionSource
 	transport *http.Transport
 }
 
-// NewClient validates cfg and returns a Client.
-func NewClient(cfg ClientConfig) (*Client, error) {
+// newClient validates cfg and returns a client.
+func newClient(cfg clientConfig) (*client, error) {
 	domain, err := normalizeDomain(cfg.Domain)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		}
 		friends[name] = src
 	}
-	c := &Client{
+	c := &client{
 		domain:  domain,
 		friends: friends,
 	}
@@ -63,7 +63,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+func (c *client) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	_, friend, err := parseHost(addr, c.domain)
 	if err != nil {
 		return nil, err
@@ -90,9 +90,9 @@ func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Con
 	return stream, nil
 }
 
-// Do sends req over the friend's tunnel and returns the peer response. The
+// do sends req over the friend's tunnel and returns the peer response. The
 // request URL host must be <service>.<friend>.<domain>.
-func (c *Client) Do(req *http.Request) (*http.Response, error) {
+func (c *client) do(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, errors.New("gateway: nil request")
 	}
@@ -110,9 +110,9 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return c.transport.RoundTrip(req)
 }
 
-// Handler returns an http.Handler suitable for a local HTTP gateway. Inbound
+// handler returns an http.Handler suitable for a local HTTP gateway. Inbound
 // requests keep their Host header, which selects <service>.<friend>.
-func (c *Client) Handler() http.Handler {
+func (c *client) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		outURL := *r.URL
 		outURL.Scheme = "http"
@@ -122,7 +122,7 @@ func (c *Client) Handler() http.Handler {
 		outReq.RequestURI = ""
 		outReq.Host = r.Host
 
-		resp, err := c.Do(outReq)
+		resp, err := c.do(outReq)
 		if err != nil {
 			writeClientError(w, err)
 			return
@@ -135,8 +135,8 @@ func (c *Client) Handler() http.Handler {
 	})
 }
 
-// Close releases idle transport resources.
-func (c *Client) Close() error {
+// close releases idle transport resources.
+func (c *client) close() error {
 	c.transport.CloseIdleConnections()
 	return nil
 }

@@ -13,8 +13,8 @@ import (
 	"remoon.net/well-net/tunnel"
 )
 
-// HostConfig configures a friend-side HTTP service host.
-type HostConfig struct {
+// hostConfig configures the inbound side of a gateway Node.
+type hostConfig struct {
 	// Domain is the logical suffix; empty means DefaultDomain.
 	Domain string
 	// Services maps <service> labels to handlers.
@@ -24,14 +24,14 @@ type HostConfig struct {
 	Upstreams map[string]string
 }
 
-// Host dispatches requests from friends to configured HTTP services.
-type Host struct {
+// host dispatches requests from friends to configured HTTP services.
+type host struct {
 	domain   string
 	services map[string]http.Handler
 }
 
-// NewHost validates cfg and returns a Host.
-func NewHost(cfg HostConfig) (*Host, error) {
+// newHost validates cfg and returns a host.
+func newHost(cfg hostConfig) (*host, error) {
 	domain, err := normalizeDomain(cfg.Domain)
 	if err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func NewHost(cfg HostConfig) (*Host, error) {
 			return nil, err
 		}
 	}
-	return &Host{domain: domain, services: services}, nil
+	return &host{domain: domain, services: services}, nil
 }
 
 // NewUpstream builds a reverse-proxy handler for target. A missing scheme
@@ -91,9 +91,9 @@ func NewUpstream(target string) (http.Handler, error) {
 	return proxy, nil
 }
 
-// Handler returns the service-dispatching HTTP handler. The request Host
+// handler returns the service-dispatching HTTP handler. The request Host
 // selects the service name.
-func (h *Host) Handler() http.Handler {
+func (h *host) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		service, _, err := parseHost(r.Host, h.domain)
 		if err != nil {
@@ -109,14 +109,14 @@ func (h *Host) Handler() http.Handler {
 	})
 }
 
-// ServeSession serves HTTP requests arriving on session streams until ctx is
+// serveSession serves HTTP requests arriving on session streams until ctx is
 // canceled or sess ends.
-func (h *Host) ServeSession(ctx context.Context, sess *tunnel.Session) error {
+func (h *host) serveSession(ctx context.Context, sess *tunnel.Session) error {
 	if sess == nil {
 		return errors.New("gateway: nil session")
 	}
 	ln := newSessionListener(ctx, sess)
-	srv := &http.Server{Handler: h.Handler()}
+	srv := &http.Server{Handler: h.handler()}
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.Serve(ln)
