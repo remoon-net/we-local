@@ -63,12 +63,13 @@
 
 ## 5. 约束
 - 技术栈：Golang 1.27；依赖 flynn/noise、xtaci/kcp-go/v5、hashicorp/yamux（阶段 1）；coder/websocket、pion/webrtc/v4（阶段 2）
-- 安全：中继只能看到密文；信令（SDP/配对码）加密后走 ws text；record 防重放（nonce 严格递增）
+- 安全：中继只能看到密文；信令（SDP/配对码/PSK）加密后走 ws text；record 防重放（nonce 严格递增）；首次配对后交换 32 字节关系 PSK，后续握手用 Noise IKpsk2 认证，不使用 RelationshipID 作为凭据
 - 依赖限制：不新增 Web 框架 / ORM；纯 Go 核心不 import 网络 / 文件系统 / PocketBase
 
 ## 6. 接口与数据契约
 - Carrier：`ReadFrame(ctx)` / `WriteFrame(ctx, frame)` / `Close()`；扩展 `FrameCarrier`（区分 text/binary）、`TextFrameCarrier`（写 text）
-- Session：`OpenStream` / `AcceptStream` → `net.Conn`；`UseDirect(c Carrier)` 切换；`SendControl` / `RecvControl` 控制通道；`SessionConfig`（KeepAliveInterval / KeepAliveTimeout / IdleTimeout）
+- Session：`OpenStream` / `AcceptStream` → `net.Conn`；`UseDirect(c Carrier)` 切换；`SendControl` / `RecvControl` 控制通道；`SessionConfig`（KeepAliveInterval / KeepAliveTimeout / IdleTimeout）；`SendPSK` / `RecvPSK` / `HasPSK`；`GeneratePSK()`
+- 握手凭据：`DialConfig.PSK` / `AcceptConfig.PSK`（32 字节关系 PSK，Noise IKpsk2）；首次配对使用 `PairingCode`，之后由 `AcceptTarget.Verify` 返回 PSK
 - 直连策略：`relay.Policy`（auto / direct_only / relay_only）；`RunDirect(ctx, sess, offerer, DirectConfig)`；`ConnectDirect` 单次尝试
 - 多 linker/恢复：`relay.DeviceConfig.LinkURLs`；`relay.DialFailover`；`relay.Manager`（自动重连、按策略升级直连）
 - 记录格式：`version(1) | kind(1) | nonce(8,BE) | AEAD`；详见 `docs/design.md`

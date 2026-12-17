@@ -21,6 +21,7 @@ type Session struct {
 	id            string
 	transportMode uint8
 	initiator     bool
+	pskActive     bool
 
 	relay carrier.Carrier
 	rec   *recordCipher
@@ -43,6 +44,13 @@ type Session struct {
 	controlSignal  chan struct{}
 	controlLoop    bool
 	controlDone    chan struct{}
+
+	pskSendMu  sync.Mutex
+	pskAckMu   sync.Mutex
+	pskAck     chan error
+	pskQueueMu sync.Mutex
+	pskQueue   [][]byte
+	pskSignal  chan struct{}
 
 	streamsMu sync.Mutex
 	streams   map[net.Conn]struct{}
@@ -102,12 +110,14 @@ func newSession(initiator bool, res handshakeResult, relay carrier.Carrier, sess
 		id:            res.id,
 		transportMode: res.transportMode,
 		initiator:     initiator,
+		pskActive:     res.pskActive,
 		relay:         relay,
 		rec:           rec,
 		out:           make(chan []byte, 256),
 		recv:          newMessageQueue(),
 		controlSignal: make(chan struct{}, 1),
 		controlDone:   make(chan struct{}),
+		pskSignal:     make(chan struct{}, 1),
 		streams:       make(map[net.Conn]struct{}),
 		directFirst:   make(chan struct{}),
 		idleTimeout:   cfg.IdleTimeout,
@@ -287,6 +297,10 @@ func (s *Session) ID() string { return s.id }
 
 // TransportMode reports the transport capabilities advertised by the responder.
 func (s *Session) TransportMode() uint8 { return s.transportMode }
+
+// HasPSK reports whether the handshake authenticated the peer with a
+// relationship PSK. It is false on a first-pairing session.
+func (s *Session) HasPSK() bool { return s.pskActive }
 
 // Done is closed when the session ends.
 func (s *Session) Done() <-chan struct{} { return s.done }

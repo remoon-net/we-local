@@ -36,25 +36,36 @@ type Carrier interface {
 - `TextFrameCarrier`：能写 text 帧。
 - 实现：内存（单测）、WS（coder/websocket，阶段 2）、DataChannel（pion/webrtc，原生与 js/wasm 共用，阶段 2）。
 
-## 3. Noise IK 握手（仅 WS 中继）
+## 3. Noise 握手与 PSK（仅 WS 中继）
 
-- 密码套件：Noise IK，X25519 + ChaChaPoly + BLAKE2s（`github.com/flynn/noise`）。
-- 1-RTT：initiator 的静态公钥随 msg1 的 `s` token 传输，两条消息完成握手。
+- 密码套件：Noise IKpsk2，X25519 + ChaChaPoly + BLAKE2s（`github.com/flynn/noise`）。
+- 1-RTT：initiator 的静态公钥随 msg1 的 `s` token 传输，两条消息完成握手；
+  PSK 在 msg2 的 psk token 混入（placement 2）。
 
 ```
 node2(访问方)                            node1(被访问方)
-  msg1 = version(1) | key_tag(8) | Noise msg1
+  msg1 = version(2) | key_tag(8) | Noise msg1
   ─────────────────────────────────────────▶
    key_tag = SHA256(responder_pubkey)[:8]，用于 node1 选择关系密钥
-   msg1 payload:  {pk, code|id, protocol}
-                                          校验公钥 / 配对码或 id
+   msg1 payload:  {pk, code, protocol}
+                                          校验公钥 / PSK 或配对码
   ◀─────────────────────────────────────────
-  msg2 payload:  {id, transport_mode, protocol}
+  msg2 payload:  {transport_mode, protocol}
 ```
 
+- 认证方式（按优先级）：
+  - **PSK**：双方持有同一把 32 字节关系密钥（`DialConfig.PSK` / `AcceptConfig.PSK` 或
+    `AcceptTarget.Verify` 返回），握手用 IKpsk2 完成双向认证，不再校验配对码；
+  - **首次配对**：无 PSK 时使用全零 32 字节占位 PSK，安全性来自 IK 静态密钥 +
+    配对码（`PairingCode`）。
+- 首次配对完成后由设备侧通过控制消息下发随机 PSK（`Session.SendPSK` / `RecvPSK`：
+  `{"type":"psk","payload":{"psk":"<base64>"}}`，好友持久化成功后回 `psk_ack`），
+  双方持久化后下次连接使用 `DialConfig.PSK` / `AcceptConfig.PSK`。不再使用
+  relationship ID 作为握手凭据。
 - 握手完成后由 `ChannelBinding`（握手哈希）经 HKDF 派生：
   - 两条方向密钥（initiator→responder / responder→initiator），用于 record 加密；
-  - `conv`（KCP 会话 id，4 字节，双方各自计算，不额外传）。
+  - `conv`（KCP 会话 id，4 字节，双方各自计算，不额外传）；
+  - 会话 ID（`Session.ID()`，双方各自计算，仅作标识、不作凭据）。
 - 校验失败直接关连接、不回 msg2（避免成为探测 oracle）。
 
 ## 4. record 格式（仅 WS 中继）
@@ -137,7 +148,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 
 ```
 carrier/   carrier.go, memory.go, ws.go, datachannel.go
-tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go
+tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go, psk.go
 relay/     device.go, whip.go, direct.go, direct_native.go, direct_js.go, manager.go
 browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
 ```
@@ -152,6 +163,7 @@ browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
 | 首包时限 | 5s | 超时即关；未认证连接不做 DH |
 | 握手 TTL | 10s | — |
 | 单条 KCP 消息上限 | 32 KiB | 见 §5 |
+| 关系 PSK | 32 字节 | Noise 规范要求；`tunnel.GeneratePSK()` 随机生成，首次配对后下发 |
 
 ## 13. 威胁模型（要点）
 
@@ -159,6 +171,8 @@ browser/   cmd/wellnet-wasm/, e2e/, e2e_test.go
 - record nonce 严格递增，防重放/乱序注入。
 - 直连只依赖 DTLS + 信令里固定的 fingerprint，不叠加 Noise（避免双重加密）。
 - 未认证连接（key_tag 查不到）立即关闭，不做 DH。
+- 关系 PSK 只通过已认证的 Noise 控制通道下发；后续握手用 IKpsk2 认证，PSK 错误直接握手失败；
+  设备侧仍校验发起方静态公钥与好友记录匹配。
 
 ## 14. 直连策略、故障转移与恢复（阶段 3）
 

@@ -98,6 +98,9 @@ func (s *Session) SendControl(ctx context.Context, typ string, payload []byte) e
 // enqueueControl appends a control message without blocking the read loop, so
 // a burst of signaling frames cannot stall KCP packet delivery.
 func (s *Session) enqueueControl(msg controlMessage) {
+	if s.handlePSKControl(msg) {
+		return
+	}
 	s.controlQueueMu.Lock()
 	s.controlQueue = append(s.controlQueue, msg)
 	s.controlQueueMu.Unlock()

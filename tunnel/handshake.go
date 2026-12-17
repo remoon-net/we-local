@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	protocolVersion     = 1
+	protocolVersion     = 2
 	keyTagLen           = 8
+	pskSize             = 32
 	maxHandshakeFrame   = 64 << 10
 	firstPacketTimeout  = 5 * time.Second
 	defaultHandshakeTTL = 10 * time.Second
@@ -37,9 +38,10 @@ var (
 	ErrPairing       = errors.New("tunnel: pairing rejected")
 	ErrUnknownKeyTag = errors.New("tunnel: unknown key tag")
 	ErrDirectUnavail = errors.New("tunnel: direct transport unavailable")
+	ErrPSK           = errors.New("tunnel: invalid preshared key")
 )
 
-var handshakePrologue = []byte("well-net3/1")
+var handshakePrologue = []byte("well-net3/2")
 
 // Identity is one side of a relationship key pair.
 type Identity struct {
@@ -68,39 +70,46 @@ func KeyTag(publicKey []byte) [keyTagLen]byte {
 	return tag
 }
 
-// RelationshipID derives the stable session id both sides can compute from the
-// relationship keys, so reconnects need no server-side storage.
-func RelationshipID(identity Identity, peerPublic []byte) (string, error) {
-	shared, err := noiseCipherSuite().DH(identity.Private, peerPublic)
-	if err != nil {
-		return "", err
-	}
+// deriveSessionID computes the per-handshake session identifier shared by both
+// sides from the Noise channel binding.
+func deriveSessionID(binding []byte) (string, error) {
 	raw := make([]byte, 10)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, shared, nil, []byte("well-net3 relationship id v1")), raw); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, binding, nil, []byte("well-net3 session id v1")), raw); err != nil {
 		return "", err
 	}
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw), nil
 }
 
+func validatePSK(psk []byte) error {
+	if len(psk) == 0 {
+		return nil
+	}
+	if len(psk) != pskSize {
+		return fmt.Errorf("%w: got %d bytes, want %d", ErrPSK, len(psk), pskSize)
+	}
+	return nil
+}
+
 type hello struct {
 	PublicKey   []byte `json:"pk"`
 	PairingCode string `json:"code,omitempty"`
-	ID          string `json:"id,omitempty"`
 	Protocol    int    `json:"protocol"`
 }
 
 type helloAck struct {
-	ID            string `json:"id"`
-	TransportMode uint8  `json:"transport_mode"`
-	Protocol      int    `json:"protocol"`
+	TransportMode uint8 `json:"transport_mode"`
+	Protocol      int   `json:"protocol"`
 }
 
 // DialConfig configures the visiting side.
 type DialConfig struct {
-	Identity         Identity
-	PeerPublic       []byte
-	PairingCode      string
-	ID               string
+	Identity    Identity
+	PeerPublic  []byte
+	PairingCode string
+	// PSK is the relationship preshared key obtained during first pairing. Nil
+	// performs first pairing: the handshake uses IKpsk2 with a zero placeholder
+	// and authorization relies on PairingCode and the static keys.
+	PSK              []byte
 	HandshakeTimeout time.Duration
 	Session          SessionConfig
 }
@@ -110,17 +119,23 @@ type DialConfig struct {
 type AcceptTarget struct {
 	Identity      Identity
 	PeerPublic    []byte
+	PSK           []byte
 	TransportMode uint8
-	// Verify authorizes msg1. Returning a non-nil error closes the connection
-	// without sending msg2.
-	Verify func(peerStatic []byte, pairingCode, sessionID string) (string, error)
+	// Verify authorizes msg1 and returns the relationship PSK (nil on first
+	// pairing). Returning a non-nil error closes the connection without
+	// sending msg2. When a PSK is returned, it authenticates the initiator and
+	// the pairing code is not checked.
+	Verify func(peerStatic []byte, pairingCode string) (psk []byte, err error)
 }
 
 // AcceptConfig configures the hosting side.
 type AcceptConfig struct {
-	Identity         Identity
-	PeerPublic       []byte
-	PairingCode      string
+	Identity    Identity
+	PeerPublic  []byte
+	PairingCode string
+	// PSK is the relationship preshared key. When set the peer must present it
+	// (Noise IKpsk2) and PairingCode is not checked.
+	PSK              []byte
 	TransportMode    uint8
 	HandshakeTimeout time.Duration
 	Session          SessionConfig
@@ -133,39 +148,42 @@ type handshakeResult struct {
 	id            string
 	transportMode uint8
 	binding       []byte
+	pskActive     bool
 }
 
-func (c AcceptConfig) verifyPeer(h hello, peerStatic []byte) (string, error) {
+func verifyTarget(target AcceptTarget, pairingCode string, h hello, peerStatic []byte) ([]byte, error) {
 	if h.Protocol != protocolVersion {
-		return "", ErrHandshake
+		return nil, ErrHandshake
 	}
-	if !bytes.Equal(h.PublicKey, peerStatic) || !bytes.Equal(peerStatic, c.PeerPublic) {
-		return "", ErrPairing
+	if !bytes.Equal(h.PublicKey, peerStatic) || !bytes.Equal(peerStatic, target.PeerPublic) {
+		return nil, ErrPairing
 	}
-	id, err := RelationshipID(c.Identity, peerStatic)
-	if err != nil {
-		return "", err
+	if len(target.PSK) > 0 {
+		return target.PSK, nil
 	}
-	if h.ID != "" {
-		if h.ID != id {
-			return "", ErrPairing
-		}
-		return id, nil
+	if pairingCode == "" || h.PairingCode != pairingCode {
+		return nil, ErrPairing
 	}
-	if c.PairingCode == "" || h.PairingCode != c.PairingCode {
-		return "", ErrPairing
-	}
-	return id, nil
+	return nil, nil
 }
 
 func dialHandshake(ctx context.Context, c carrier.Carrier, cfg DialConfig) (handshakeResult, error) {
+	if err := validatePSK(cfg.PSK); err != nil {
+		return handshakeResult{}, err
+	}
+	psk := cfg.PSK
+	if len(psk) == 0 {
+		psk = make([]byte, pskSize)
+	}
 	hs, err := noise.NewHandshakeState(noise.Config{
-		CipherSuite:   noiseCipherSuite(),
-		Pattern:       noise.HandshakeIK,
-		Initiator:     true,
-		Prologue:      handshakePrologue,
-		StaticKeypair: noise.DHKey{Private: cfg.Identity.Private, Public: cfg.Identity.Public},
-		PeerStatic:    cfg.PeerPublic,
+		CipherSuite:           noiseCipherSuite(),
+		Pattern:               noise.HandshakeIK,
+		Initiator:             true,
+		Prologue:              handshakePrologue,
+		PresharedKey:          psk,
+		PresharedKeyPlacement: 2,
+		StaticKeypair:         noise.DHKey{Private: cfg.Identity.Private, Public: cfg.Identity.Public},
+		PeerStatic:            cfg.PeerPublic,
 	})
 	if err != nil {
 		return handshakeResult{}, fmt.Errorf("%w: %v", ErrHandshake, err)
@@ -174,7 +192,6 @@ func dialHandshake(ctx context.Context, c carrier.Carrier, cfg DialConfig) (hand
 	payload, err := json.Marshal(hello{
 		PublicKey:   cfg.Identity.Public,
 		PairingCode: cfg.PairingCode,
-		ID:          cfg.ID,
 		Protocol:    protocolVersion,
 	})
 	if err != nil {
@@ -216,15 +233,21 @@ func dialHandshake(ctx context.Context, c carrier.Carrier, cfg DialConfig) (hand
 	if err := json.Unmarshal(ackPayload, &ack); err != nil {
 		return handshakeResult{}, fmt.Errorf("%w: ack payload: %v", ErrHandshake, err)
 	}
-	if ack.Protocol != protocolVersion || ack.ID == "" || ack.TransportMode == 0 {
+	if ack.Protocol != protocolVersion || ack.TransportMode == 0 {
 		return handshakeResult{}, ErrHandshake
 	}
 	// Noise IK completes with msg2: the initiator's static key travelled in
 	// msg1, so no msg3 exists and data may start immediately.
+	binding := append([]byte(nil), hs.ChannelBinding()...)
+	id, err := deriveSessionID(binding)
+	if err != nil {
+		return handshakeResult{}, fmt.Errorf("%w: session id: %v", ErrHandshake, err)
+	}
 	return handshakeResult{
-		id:            ack.ID,
+		id:            id,
 		transportMode: ack.TransportMode,
-		binding:       append([]byte(nil), hs.ChannelBinding()...),
+		binding:       binding,
+		pskActive:     len(cfg.PSK) > 0,
 	}, nil
 }
 
@@ -254,6 +277,7 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 	target := AcceptTarget{
 		Identity:      cfg.Identity,
 		PeerPublic:    cfg.PeerPublic,
+		PSK:           cfg.PSK,
 		TransportMode: cfg.TransportMode,
 	}
 	if cfg.Resolve != nil {
@@ -267,11 +291,12 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 	}
 
 	hs, err := noise.NewHandshakeState(noise.Config{
-		CipherSuite:   noiseCipherSuite(),
-		Pattern:       noise.HandshakeIK,
-		Initiator:     false,
-		Prologue:      handshakePrologue,
-		StaticKeypair: noise.DHKey{Private: target.Identity.Private, Public: target.Identity.Public},
+		CipherSuite:           noiseCipherSuite(),
+		Pattern:               noise.HandshakeIK,
+		Initiator:             false,
+		Prologue:              handshakePrologue,
+		PresharedKeyPlacement: 2,
+		StaticKeypair:         noise.DHKey{Private: target.Identity.Private, Public: target.Identity.Public},
 		// IK lets the responder learn the initiator's static key from msg1, so
 		// PeerStatic must stay empty here and is checked after msg1 is read.
 	})
@@ -290,26 +315,31 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 		return handshakeResult{}, ErrPairing
 	}
 
-	var id string
+	var psk []byte
 	if target.Verify != nil {
-		id, err = target.Verify(hs.PeerStatic(), h.PairingCode, h.ID)
+		psk, err = target.Verify(hs.PeerStatic(), h.PairingCode)
 	} else {
-		targetCfg := AcceptConfig{
-			Identity:    target.Identity,
-			PeerPublic:  target.PeerPublic,
-			PairingCode: cfg.PairingCode,
-		}
-		id, err = targetCfg.verifyPeer(h, hs.PeerStatic())
+		psk, err = verifyTarget(target, cfg.PairingCode, h, hs.PeerStatic())
 	}
 	if err != nil {
 		return handshakeResult{}, err
+	}
+	if err := validatePSK(psk); err != nil {
+		return handshakeResult{}, err
+	}
+	pskActive := len(psk) > 0
+	if !pskActive {
+		psk = make([]byte, pskSize)
+	}
+	if err := hs.SetPresharedKey(psk); err != nil {
+		return handshakeResult{}, fmt.Errorf("%w: psk: %v", ErrHandshake, err)
 	}
 
 	mode := target.TransportMode
 	if mode == 0 {
 		mode = TransportRelay
 	}
-	ackPayload, err := json.Marshal(helloAck{ID: id, TransportMode: mode, Protocol: protocolVersion})
+	ackPayload, err := json.Marshal(helloAck{TransportMode: mode, Protocol: protocolVersion})
 	if err != nil {
 		return handshakeResult{}, fmt.Errorf("%w: ack payload: %v", ErrHandshake, err)
 	}
@@ -321,9 +351,15 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 		return handshakeResult{}, fmt.Errorf("%w: send msg2: %v", ErrHandshake, err)
 	}
 
+	binding := append([]byte(nil), hs.ChannelBinding()...)
+	id, err := deriveSessionID(binding)
+	if err != nil {
+		return handshakeResult{}, fmt.Errorf("%w: session id: %v", ErrHandshake, err)
+	}
 	return handshakeResult{
 		id:            id,
 		transportMode: mode,
-		binding:       append([]byte(nil), hs.ChannelBinding()...),
+		binding:       binding,
+		pskActive:     pskActive,
 	}, nil
 }

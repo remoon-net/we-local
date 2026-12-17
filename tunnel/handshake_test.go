@@ -78,12 +78,8 @@ func TestHandshakeRoundTrip(t *testing.T) {
 	if dialRes.id == "" || dialRes.id != acceptRes.id {
 		t.Fatalf("id mismatch: dial=%q accept=%q", dialRes.id, acceptRes.id)
 	}
-	wantID, err := RelationshipID(host, visitor.Public)
-	if err != nil {
-		t.Fatalf("relationship id: %v", err)
-	}
-	if dialRes.id != wantID {
-		t.Fatalf("id = %q, want %q", dialRes.id, wantID)
+	if dialRes.pskActive || acceptRes.pskActive {
+		t.Fatal("first-pairing handshake reported an active PSK")
 	}
 	if dialRes.transportMode != TransportRelay|TransportDirect || acceptRes.transportMode != dialRes.transportMode {
 		t.Fatalf("transport mode mismatch: dial=%d accept=%d", dialRes.transportMode, acceptRes.transportMode)
@@ -183,7 +179,7 @@ func TestHandshakeResolveTarget(t *testing.T) {
 		Identity:      host,
 		PeerPublic:    visitor.Public,
 		TransportMode: TransportRelay | TransportDirect,
-		Verify: func(peerStatic []byte, pairingCode, sessionID string) (string, error) {
+		Verify: func(peerStatic []byte, pairingCode string) ([]byte, error) {
 			verified = true
 			if !bytes.Equal(peerStatic, visitor.Public) {
 				t.Errorf("verify peer static mismatch")
@@ -191,14 +187,7 @@ func TestHandshakeResolveTarget(t *testing.T) {
 			if pairingCode != "654321" {
 				t.Errorf("pairing code = %q, want 654321", pairingCode)
 			}
-			id, err := RelationshipID(host, peerStatic)
-			if err != nil {
-				return "", err
-			}
-			if sessionID != "" && sessionID != id {
-				return "", ErrPairing
-			}
-			return id, nil
+			return nil, nil
 		},
 	}
 
@@ -232,6 +221,118 @@ func TestHandshakeResolveTarget(t *testing.T) {
 	}
 }
 
+func TestHandshakeWithPSK(t *testing.T) {
+	ids := newIdentities(t, 2)
+	host, visitor := ids[0], ids[1]
+	psk, err := GeneratePSK()
+	if err != nil {
+		t.Fatalf("generate psk: %v", err)
+	}
+
+	dialCfg := DialConfig{
+		Identity:   visitor,
+		PeerPublic: host.Public,
+		PSK:        psk,
+	}
+	acceptCfg := AcceptConfig{
+		Identity:   host,
+		PeerPublic: visitor.Public,
+		PSK:        psk,
+	}
+
+	dialRes, dialErr, acceptRes, acceptErr := runHandshake(t, dialCfg, acceptCfg)
+	if dialErr != nil || acceptErr != nil {
+		t.Fatalf("handshake failed: dial=%v accept=%v", dialErr, acceptErr)
+	}
+	if !dialRes.pskActive || !acceptRes.pskActive {
+		t.Fatal("handshake with PSK did not report an active PSK")
+	}
+	if dialRes.id != acceptRes.id {
+		t.Fatalf("id mismatch: dial=%q accept=%q", dialRes.id, acceptRes.id)
+	}
+}
+
+func TestHandshakeVerifyReturnsPSK(t *testing.T) {
+	ids := newIdentities(t, 2)
+	host, visitor := ids[0], ids[1]
+	psk, err := GeneratePSK()
+	if err != nil {
+		t.Fatalf("generate psk: %v", err)
+	}
+
+	target := AcceptTarget{
+		Identity:   host,
+		PeerPublic: visitor.Public,
+		Verify: func(peerStatic []byte, pairingCode string) ([]byte, error) {
+			if pairingCode != "" {
+				return nil, ErrPairing
+			}
+			return psk, nil
+		},
+	}
+	acceptCfg := AcceptConfig{
+		Resolve: func(tag [keyTagLen]byte) (AcceptTarget, bool) {
+			if tag == KeyTag(host.Public) {
+				return target, true
+			}
+			return AcceptTarget{}, false
+		},
+		HandshakeTimeout: time.Second,
+	}
+	dialCfg := DialConfig{
+		Identity:   visitor,
+		PeerPublic: host.Public,
+		PSK:        psk,
+	}
+
+	_, dialErr, acceptRes, acceptErr := runHandshake(t, dialCfg, acceptCfg)
+	if dialErr != nil || acceptErr != nil {
+		t.Fatalf("handshake failed: dial=%v accept=%v", dialErr, acceptErr)
+	}
+	if !acceptRes.pskActive {
+		t.Fatal("Verify-returned PSK not marked active")
+	}
+}
+
+func TestHandshakeRejectsWrongPSK(t *testing.T) {
+	ids := newIdentities(t, 2)
+	host, visitor := ids[0], ids[1]
+	pskA, _ := GeneratePSK()
+	pskB, _ := GeneratePSK()
+
+	dialCfg := DialConfig{
+		Identity:         visitor,
+		PeerPublic:       host.Public,
+		PSK:              pskA,
+		HandshakeTimeout: 500 * time.Millisecond,
+	}
+	acceptCfg := AcceptConfig{
+		Identity:         host,
+		PeerPublic:       visitor.Public,
+		PSK:              pskB,
+		HandshakeTimeout: 500 * time.Millisecond,
+	}
+
+	_, dialErr, _, _ := runHandshake(t, dialCfg, acceptCfg)
+	if !errors.Is(dialErr, ErrHandshake) {
+		t.Fatalf("dial err = %v, want ErrHandshake", dialErr)
+	}
+}
+
+func TestHandshakeRejectsInvalidPSK(t *testing.T) {
+	ids := newIdentities(t, 2)
+	host, visitor := ids[0], ids[1]
+	short := make([]byte, PSKSize-1)
+
+	_, dialErr, _, _ := runHandshake(t,
+		DialConfig{Identity: visitor, PeerPublic: host.Public, PSK: short},
+		AcceptConfig{Identity: host, PeerPublic: visitor.Public, PSK: short},
+	)
+	if !errors.Is(dialErr, ErrPSK) {
+		t.Fatalf("dial err = %v, want ErrPSK", dialErr)
+	}
+}
+
 func TestHandshakeDefaultTransportMode(t *testing.T) {
 	ids := newIdentities(t, 2)
 	host, visitor := ids[0], ids[1]
@@ -256,28 +357,35 @@ func TestHandshakeDefaultTransportMode(t *testing.T) {
 	}
 }
 
-func TestRelationshipIDDeterministic(t *testing.T) {
+func TestHandshakeRejectsEmptyCredentials(t *testing.T) {
 	ids := newIdentities(t, 2)
-	a, b := ids[0], ids[1]
+	host, visitor := ids[0], ids[1]
 
-	ab, err := RelationshipID(a, b.Public)
-	if err != nil {
-		t.Fatalf("id ab: %v", err)
+	_, dialErr, _, acceptErr := runHandshake(t,
+		DialConfig{Identity: visitor, PeerPublic: host.Public, HandshakeTimeout: 500 * time.Millisecond},
+		AcceptConfig{Identity: host, PeerPublic: visitor.Public, HandshakeTimeout: 500 * time.Millisecond},
+	)
+	if !errors.Is(acceptErr, ErrPairing) {
+		t.Fatalf("accept err = %v, want ErrPairing", acceptErr)
 	}
-	ba, err := RelationshipID(b, a.Public)
-	if err != nil {
-		t.Fatalf("id ba: %v", err)
+	if dialErr == nil {
+		t.Fatal("dial succeeded without pairing code or PSK")
 	}
-	if ab != ba {
-		t.Fatalf("id mismatch: %q vs %q", ab, ba)
+}
+
+func TestSessionIDsDifferPerHandshake(t *testing.T) {
+	ids := newIdentities(t, 2)
+	host, visitor := ids[0], ids[1]
+	dialCfg := DialConfig{Identity: visitor, PeerPublic: host.Public, PairingCode: "123456"}
+	acceptCfg := AcceptConfig{Identity: host, PeerPublic: visitor.Public, PairingCode: "123456"}
+
+	first, _, _, _ := runHandshake(t, dialCfg, acceptCfg)
+	second, _, _, _ := runHandshake(t, dialCfg, acceptCfg)
+	if first.id == "" || second.id == "" {
+		t.Fatal("empty session id")
 	}
-	other, _ := GenerateIdentity()
-	ac, err := RelationshipID(a, other.Public)
-	if err != nil {
-		t.Fatalf("id ac: %v", err)
-	}
-	if ab == ac {
-		t.Fatal("different peers produced the same relationship id")
+	if first.id == second.id {
+		t.Fatalf("session id reused across handshakes: %q", first.id)
 	}
 }
 
