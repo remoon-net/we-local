@@ -96,7 +96,12 @@ func run() (result map[string]any) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 
-	mgr, err := relay.NewManager(relay.ManagerConfig{
+	directCfg := relay.DirectConfig{
+		Policy:  relay.PolicyAuto,
+		Timeout: 20 * time.Second,
+	}
+
+	mgr1, err := relay.NewManager(relay.ManagerConfig{
 		WhipURLs: []string{cfg.Whip},
 		Dial: tunnel.DialConfig{
 			Identity:         cfg.Visitor,
@@ -104,37 +109,93 @@ func run() (result map[string]any) {
 			PairingCode:      cfg.Code,
 			HandshakeTimeout: 5 * time.Second,
 		},
-		Direct: relay.DirectConfig{
-			Policy:  relay.PolicyAuto,
-			Timeout: 20 * time.Second,
-		},
+		Direct:  directCfg,
 		Offerer: true,
 	})
 	if err != nil {
 		result["error"] = "new manager: " + err.Error()
 		return result
 	}
-	defer mgr.Close()
-
+	defer mgr1.Close()
+	mgr1Done := make(chan struct{})
 	go func() {
-		_ = mgr.Run(ctx)
+		_ = mgr1.Run(ctx)
+		close(mgr1Done)
 	}()
 
 	setPhase("dialing")
-	sess, err := mgr.Session(ctx)
+	sess1, err := mgr1.Session(ctx)
 	if err != nil {
 		result["error"] = "manager session: " + err.Error()
 		return result
 	}
-	result["sessionId"] = sess.ID()
+	result["sessionId"] = sess1.ID()
+	result["firstPairing"] = !sess1.HasPSK()
 	setPhase("relay_connected")
 
-	if err := echoOnce(sess, []byte("before-direct")); err != nil {
+	if err := echoOnce(sess1, []byte("before-psk")); err != nil {
 		result["error"] = "relay echo: " + err.Error()
 		return result
 	}
 	result["relayEcho"] = true
 	setPhase("relay_echo_ok")
+
+	var psk []byte
+	if err := sess1.RecvPSK(ctx, func(p []byte) error {
+		psk = append([]byte(nil), p...)
+		return nil
+	}); err != nil {
+		result["error"] = "recv psk: " + err.Error()
+		return result
+	}
+	result["pskReceived"] = len(psk) == tunnel.PSKSize
+	setPhase("psk_received")
+	if err := echoOnce(sess1, []byte("after-psk")); err != nil {
+		result["error"] = "post-psk echo: " + err.Error()
+		return result
+	}
+
+	mgr1.Close()
+	select {
+	case <-mgr1Done:
+	case <-ctx.Done():
+		result["error"] = "first manager stop: " + ctx.Err().Error()
+		return result
+	}
+
+	mgr, err := relay.NewManager(relay.ManagerConfig{
+		WhipURLs: []string{cfg.Whip},
+		Dial: tunnel.DialConfig{
+			Identity:         cfg.Visitor,
+			PeerPublic:       cfg.HostPub,
+			PSK:              psk,
+			HandshakeTimeout: 5 * time.Second,
+		},
+		Direct:  directCfg,
+		Offerer: true,
+	})
+	if err != nil {
+		result["error"] = "new psk manager: " + err.Error()
+		return result
+	}
+	defer mgr.Close()
+	go func() {
+		_ = mgr.Run(ctx)
+	}()
+
+	setPhase("psk_dialing")
+	sess, err := mgr.Session(ctx)
+	if err != nil {
+		result["error"] = "psk manager session: " + err.Error()
+		return result
+	}
+	result["hasPSK"] = sess.HasPSK()
+	setPhase("psk_connected")
+
+	if err := echoOnce(sess, []byte("psk-relay")); err != nil {
+		result["error"] = "psk relay echo: " + err.Error()
+		return result
+	}
 
 	if err := waitDirect(ctx, sess); err != nil {
 		result["error"] = "connect direct: " + err.Error()
@@ -213,6 +274,7 @@ func run() (result map[string]any) {
 		return result
 	}
 	result["reconnectRelayClosed"] = closed
+	result["reconnectPSKActive"] = sess.HasPSK() && sess2.HasPSK()
 	setPhase("done")
 	result["ok"] = true
 	return result

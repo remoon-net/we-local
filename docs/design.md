@@ -141,8 +141,8 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 
 - 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
 - WS 载体在 wasm 下由 coder/websocket 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
-- `browser/cmd/wellnet-wasm` 是 e2e 用 wasm 入口：从 URL query 读配置，通过 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
-- `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点，用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
+- `browser/cmd/wellnet-wasm` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
+- `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点（首配时下发 PSK，之后用 PSK 接受连接），用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
 
 ## 11. 目录
 

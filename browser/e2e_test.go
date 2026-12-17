@@ -251,14 +251,31 @@ func TestBrowserConnectViaRelayAndSwitchToDirect(t *testing.T) {
 	defer cancel()
 
 	deviceErrs := make(chan error, 16)
+	var pskMu sync.Mutex
+	var storedPSK []byte
+	getPSK := func() []byte {
+		pskMu.Lock()
+		defer pskMu.Unlock()
+		return append([]byte(nil), storedPSK...)
+	}
+	setPSK := func(psk []byte) {
+		pskMu.Lock()
+		storedPSK = append([]byte(nil), psk...)
+		pskMu.Unlock()
+	}
 	handler := func(hctx context.Context, c carrier.Carrier) {
-		sess, err := tunnel.Accept(hctx, c, tunnel.AcceptConfig{
+		acceptCfg := tunnel.AcceptConfig{
 			Identity:         hostID,
 			PeerPublic:       visitorID.Public,
-			PairingCode:      "123456",
 			TransportMode:    tunnel.TransportRelay | tunnel.TransportDirect,
 			HandshakeTimeout: 10 * time.Second,
-		})
+		}
+		if psk := getPSK(); len(psk) > 0 {
+			acceptCfg.PSK = psk
+		} else {
+			acceptCfg.PairingCode = "123456"
+		}
+		sess, err := tunnel.Accept(hctx, c, acceptCfg)
 		if err != nil {
 			select {
 			case deviceErrs <- err:
@@ -268,6 +285,24 @@ func TestBrowserConnectViaRelayAndSwitchToDirect(t *testing.T) {
 		}
 		defer sess.Close()
 		go serveBrowserEcho(hctx, sess, deviceErrs)
+		if !sess.HasPSK() {
+			psk, err := tunnel.GeneratePSK()
+			if err != nil {
+				select {
+				case deviceErrs <- err:
+				default:
+				}
+				return
+			}
+			if err := sess.SendPSK(hctx, psk); err != nil {
+				select {
+				case deviceErrs <- fmt.Errorf("device SendPSK: %w", err):
+				default:
+				}
+				return
+			}
+			setPSK(psk)
+		}
 		err = relay.RunDirect(hctx, sess, false, relay.DirectConfig{
 			IncludeLoopback: true,
 			Policy:          relay.PolicyAuto,
@@ -331,8 +366,9 @@ func TestBrowserConnectViaRelayAndSwitchToDirect(t *testing.T) {
 		t.Fatalf("no result marker in playwright output (err=%v):\n%s", runErr, out)
 	}
 	for _, key := range []string{
-		"ok", "relayEcho", "directActive", "directPayload", "postSwitch", "relayClosed",
-		"reconnected", "reconnectEcho", "reconnectDirectActive", "reconnectPostSwitch", "reconnectRelayClosed",
+		"ok", "firstPairing", "relayEcho", "pskReceived", "hasPSK",
+		"directActive", "directPayload", "postSwitch", "relayClosed",
+		"reconnected", "reconnectEcho", "reconnectDirectActive", "reconnectPostSwitch", "reconnectRelayClosed", "reconnectPSKActive",
 	} {
 		if payload.Result[key] != true {
 			t.Fatalf("result[%s] = %v; full result=%v logs=%v output=%s", key, payload.Result[key], payload.Result, payload.Logs, out)
