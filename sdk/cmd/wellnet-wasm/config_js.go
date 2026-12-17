@@ -15,35 +15,9 @@ import (
 )
 
 type peerConfig struct {
-	name             string
-	identity         tunnel.Identity
-	peerPublic       []byte
-	psk              []byte
-	pairingCode      string
-	transportMode    uint8 // 0 means inherit device.transportMode
-	whipURLs         []string
-	offerer          bool
-	direct           relay.DirectConfig
-	handshakeTimeout time.Duration
-	reconnectMin     time.Duration
-	reconnectMax     time.Duration
-}
-
-func (p peerConfig) managerConfig() relay.ManagerConfig {
-	return relay.ManagerConfig{
-		WhipURLs: p.whipURLs,
-		Dial: tunnel.DialConfig{
-			Identity:         p.identity,
-			PeerPublic:       p.peerPublic,
-			PSK:              p.psk,
-			PairingCode:      p.pairingCode,
-			HandshakeTimeout: p.handshakeTimeout,
-		},
-		Direct:       p.direct,
-		Offerer:      p.offerer,
-		ReconnectMin: p.reconnectMin,
-		ReconnectMax: p.reconnectMax,
-	}
+	name string
+	relay.ManagerConfig
+	transportMode uint8 // 0 means inherit device.transportMode
 }
 
 func decodeHex(v js.Value, field string) ([]byte, error) {
@@ -298,18 +272,22 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (peerC
 		return peerConfig{}, err
 	}
 	return peerConfig{
-		name:             name,
-		identity:         identity,
-		peerPublic:       peerPublic,
-		psk:              psk,
-		pairingCode:      pairingCode,
-		transportMode:    transportMode,
-		whipURLs:         whipURLs,
-		offerer:          offerer,
-		direct:           direct,
-		handshakeTimeout: handshakeTimeout,
-		reconnectMin:     reconnectMin,
-		reconnectMax:     reconnectMax,
+		name: name,
+		ManagerConfig: relay.ManagerConfig{
+			WhipURLs: whipURLs,
+			Dial: tunnel.DialConfig{
+				Identity:         identity,
+				PeerPublic:       peerPublic,
+				PSK:              psk,
+				PairingCode:      pairingCode,
+				HandshakeTimeout: handshakeTimeout,
+			},
+			Direct:       direct,
+			Offerer:      offerer,
+			ReconnectMin: reconnectMin,
+			ReconnectMax: reconnectMax,
+		},
+		transportMode: transportMode,
 	}, nil
 }
 
@@ -352,12 +330,14 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*deviceCon
 		return nil, err
 	}
 	return &deviceConfig{
-		linkURLs:         linkURLs,
+		DeviceConfig: relay.DeviceConfig{
+			LinkURLs:   linkURLs,
+			BackoffMin: backoffMin,
+			BackoffMax: backoffMax,
+		},
 		transportMode:    transportMode,
 		handshakeTimeout: handshakeTimeout,
 		direct:           direct,
-		backoffMin:       backoffMin,
-		backoffMax:       backoffMax,
 		services:         services,
 	}, nil
 }

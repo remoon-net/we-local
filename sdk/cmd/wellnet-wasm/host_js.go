@@ -22,12 +22,10 @@ import (
 )
 
 type deviceConfig struct {
-	linkURLs         []string
+	relay.DeviceConfig
 	transportMode    uint8
 	handshakeTimeout time.Duration
 	direct           relay.DirectConfig
-	backoffMin       time.Duration
-	backoffMax       time.Duration
 	services         map[string]http.Handler
 }
 
@@ -60,11 +58,11 @@ func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, er
 		if mode == 0 {
 			mode = d.transportMode
 		}
-		tag := tunnel.KeyTag(peer.identity.Public)
+		tag := tunnel.KeyTag(peer.Dial.Identity.Public)
 		g := groups[tag]
 		if g == nil {
 			groups[tag] = &peerGroup{
-				identity:      peer.identity,
+				identity:      peer.Dial.Identity,
 				transportMode: mode,
 				peers:         []peerConfig{peer},
 			}
@@ -73,7 +71,7 @@ func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, er
 		if mode != g.transportMode {
 			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity must use the same transportMode")
 		}
-		if !bytes.Equal(g.identity.Private, peer.identity.Private) {
+		if !bytes.Equal(g.identity.Private, peer.Dial.Identity.Private) {
 			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity public key have different private keys")
 		}
 		g.peers = append(g.peers, peer)
@@ -87,13 +85,13 @@ func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, er
 		groupPeers := g.peers
 		verify := func(peerStatic []byte, pairingCode string) ([]byte, error) {
 			for _, peer := range groupPeers {
-				if !bytes.Equal(peer.peerPublic, peerStatic) {
+				if !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
 					continue
 				}
-				if len(peer.psk) > 0 {
-					return append([]byte(nil), peer.psk...), nil
+				if len(peer.Dial.PSK) > 0 {
+					return append([]byte(nil), peer.Dial.PSK...), nil
 				}
-				if len(peer.pairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.pairingCode), []byte(pairingCode)) == 1 {
+				if len(peer.Dial.PairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.Dial.PairingCode), []byte(pairingCode)) == 1 {
 					return nil, nil
 				}
 				return nil, tunnel.ErrPairing

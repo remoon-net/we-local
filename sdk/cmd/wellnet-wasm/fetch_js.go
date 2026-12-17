@@ -62,7 +62,7 @@ func newNode(cfg js.Value) (*nodeHandle, error) {
 
 	var outbound []peerConfig
 	for _, peer := range peers {
-		if len(peer.whipURLs) > 0 {
+		if len(peer.WhipURLs) > 0 {
 			outbound = append(outbound, peer)
 		}
 	}
@@ -73,7 +73,7 @@ func newNode(cfg js.Value) (*nodeHandle, error) {
 	managers := make([]*relay.Manager, 0, len(outbound))
 	sources := make(map[string]gateway.SessionSource, len(outbound))
 	for _, peer := range outbound {
-		mgr, err := relay.NewManager(peer.managerConfig())
+		mgr, err := relay.NewManager(peer.ManagerConfig)
 		if err != nil {
 			for _, m := range managers {
 				_ = m.Close()
@@ -110,12 +110,8 @@ func newNode(cfg js.Value) (*nodeHandle, error) {
 
 	var deviceErrCh <-chan error
 	if device != nil {
-		devCfg := relay.DeviceConfig{
-			LinkURLs:   device.linkURLs,
-			Handler:    device.handler(node, acceptCfg),
-			BackoffMin: device.backoffMin,
-			BackoffMax: device.backoffMax,
-		}
+		devCfg := device.DeviceConfig
+		devCfg.Handler = device.handler(node, acceptCfg)
 		errCh := make(chan error, 1)
 		deviceErrCh = errCh
 		go func() {
