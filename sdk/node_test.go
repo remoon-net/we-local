@@ -15,16 +15,9 @@ import (
 
 type testConfig struct {
 	mu     sync.Mutex
-	domain string
 	direct relay.DirectConfig
 	peers  []PeerConfig
 	device *DeviceConfig
-}
-
-func (c *testConfig) Domain() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.domain
 }
 
 func (c *testConfig) Direct() relay.DirectConfig {

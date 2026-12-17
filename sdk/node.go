@@ -80,7 +80,7 @@ func NewNode(cfg Config) (*Node, error) {
 		initialLinks = linkURLsFromConfig(d.DeviceConfig)
 	}
 
-	gw, err := gateway.NewNode(gateway.NodeConfig{Domain: cfg.Domain()})
+	gw, err := gateway.NewNode(gateway.NodeConfig{})
 	if err != nil {
 		return nil, err
 	}

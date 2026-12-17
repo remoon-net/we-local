@@ -28,7 +28,7 @@
 - `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、yamux、无缝切换
 - `relay/`：salt-linker 设备侧与好友侧接入、WebRTC 信令（阶段 2）
 - `gateway/`：HTTP 服务访问 SDK（逻辑主机 `<service>.<friend>.<domain>`、`Client` / `Host`、yamux stream 上的 HTTP/1.1）
-- `sdk/`：可复用 Go 节点包（`Config` interface 仅作初始配置：`Domain`/`Direct`/`Peers`/`Device` + `sdk.NewNode`，原生可 import，供 PocketBase 等实现配置；之后通过 `AddPeer`/`UpdatePeer`/`RemovePeer`、`SetDeviceOptions`、`AddLinkURL`/`RemoveLinkURL`/`SetLinkURLs`、`SetServices`/`AddService`/`RemoveService` 命令式操作，无 reconcile/轮询）+ JS SDK（`sdk/cmd/wellnet-wasm` wasm 入口，统一 `create`/`node.fetch`/`node.close`，`config_js.go` 解析后实现 `sdk.Config`；`sdk/js/index.js` ESM 封装，`create()` 自动加载同目录 `wellnet.wasm`/`wasm_exec.js` 并为每次 create 启动独立 wasm 实例；用法见 `sdk/js/README.md`）
+- `sdk/`：可复用 Go 节点包（`Config` interface 仅作初始配置：`Direct`/`Peers`/`Device` + `sdk.NewNode`，原生可 import，供 PocketBase 等实现配置；之后通过 `AddPeer`/`UpdatePeer`/`RemovePeer`、`SetDeviceOptions`、`AddLinkURL`/`RemoveLinkURL`/`SetLinkURLs`、`SetServices`/`AddService`/`RemoveService` 命令式操作，无 reconcile/轮询）+ JS SDK（`sdk/cmd/wellnet-wasm` wasm 入口，统一 `create`/`node.fetch`/`node.close`，`config_js.go` 解析后实现 `sdk.Config`；`sdk/js/index.js` ESM 封装，`create()` 自动加载同目录 `wellnet.wasm`/`wasm_exec.js` 并为每次 create 启动独立 wasm 实例；用法见 `sdk/js/README.md`）
 - `browser/`：wasm 端到端入口 + Playwright/Node 端到端（阶段 2/4）
 - `docs/design.md`：架构与协议设计
 - 不要改：`go.sum`（由 go 命令维护，不手改）

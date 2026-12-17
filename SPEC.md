@@ -95,7 +95,7 @@
 - HTTP 服务访问（阶段 4）：
   - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = well.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
-  - JS SDK：`WellNet.create({domain?, direct?, peers, device?})` → `{fetch(url, init?), close()}`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`transportMode`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}`、`transportMode` 等；`node.close()` 返回 Promise
+  - JS SDK：`WellNet.create({direct?, peers, device?})` → `{fetch(url, init?), close()}`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`transportMode`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}`、`transportMode` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
 
 ## 7. 未决问题
