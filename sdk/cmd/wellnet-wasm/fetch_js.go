@@ -31,9 +31,36 @@ type nodeHandle struct {
 	closeErr    error
 }
 
-type friendInit struct {
-	name string
-	cfg  relay.ManagerConfig
+type peerConfig struct {
+	name             string
+	identity         tunnel.Identity
+	peerPublic       []byte
+	psk              []byte
+	pairingCode      string
+	transportMode    uint8 // 0 means inherit device.transportMode
+	whipURLs         []string
+	offerer          bool
+	direct           relay.DirectConfig
+	handshakeTimeout time.Duration
+	reconnectMin     time.Duration
+	reconnectMax     time.Duration
+}
+
+func (p peerConfig) managerConfig() relay.ManagerConfig {
+	return relay.ManagerConfig{
+		WhipURLs: p.whipURLs,
+		Dial: tunnel.DialConfig{
+			Identity:         p.identity,
+			PeerPublic:       p.peerPublic,
+			PSK:              p.psk,
+			PairingCode:      p.pairingCode,
+			HandshakeTimeout: p.handshakeTimeout,
+		},
+		Direct:       p.direct,
+		Offerer:      p.offerer,
+		ReconnectMin: p.reconnectMin,
+		ReconnectMax: p.reconnectMax,
+	}
 }
 
 func create(this js.Value, args []js.Value) any {
@@ -49,58 +76,56 @@ func create(this js.Value, args []js.Value) any {
 			}
 			domain = v.String()
 		}
-		nodeIdentity, hasIdentity, err := parseOptionalIdentity(cfg.Get("identity"))
-		if err != nil {
-			return js.Undefined(), err
-		}
 		defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
 		if err != nil {
 			return js.Undefined(), err
 		}
-
-		var friendInits []friendInit
-		if friendsObj := cfg.Get("friends"); !friendsObj.IsUndefined() && !friendsObj.IsNull() {
-			if friendsObj.Type() != js.TypeObject {
-				return js.Undefined(), errors.New("wellnet: friends must be an object")
-			}
-			names := js.Global().Get("Object").Call("keys", friendsObj)
-			for i := 0; i < names.Length(); i++ {
-				name := names.Index(i).String()
-				mcfg, err := parseFriendConfig(name, friendsObj.Get(name), nodeIdentity, hasIdentity, defaultDirect)
-				if err != nil {
-					return js.Undefined(), err
-				}
-				friendInits = append(friendInits, friendInit{name: name, cfg: mcfg})
-			}
+		peers, err := parsePeers(cfg.Get("peers"), defaultDirect)
+		if err != nil {
+			return js.Undefined(), err
 		}
-
 		var device *deviceConfig
 		if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
-			device, err = parseDeviceConfig(deviceValue, nodeIdentity, hasIdentity, defaultDirect)
+			device, err = parseDeviceConfig(deviceValue, defaultDirect)
 			if err != nil {
 				return js.Undefined(), err
 			}
 		}
-		if len(friendInits) == 0 && device == nil {
-			return js.Undefined(), errors.New("wellnet: create requires friends or device")
+
+		var outbound []peerConfig
+		for _, peer := range peers {
+			if len(peer.whipURLs) > 0 {
+				outbound = append(outbound, peer)
+			}
+		}
+		if device == nil && len(outbound) == 0 {
+			return js.Undefined(), errors.New("wellnet: create requires device or at least one peer with whipURLs")
 		}
 
-		managers := make([]*relay.Manager, 0, len(friendInits))
-		sources := make(map[string]gateway.SessionSource, len(friendInits))
-		for _, init := range friendInits {
-			mgr, err := relay.NewManager(init.cfg)
+		managers := make([]*relay.Manager, 0, len(outbound))
+		sources := make(map[string]gateway.SessionSource, len(outbound))
+		for _, peer := range outbound {
+			mgr, err := relay.NewManager(peer.managerConfig())
 			if err != nil {
 				for _, m := range managers {
 					_ = m.Close()
 				}
-				return js.Undefined(), fmt.Errorf("wellnet: friend %q: %w", init.name, err)
+				return js.Undefined(), fmt.Errorf("wellnet: peer %q: %w", peer.name, err)
 			}
 			managers = append(managers, mgr)
-			sources[init.name] = mgr
+			sources[peer.name] = mgr
 		}
 		var services map[string]http.Handler
+		var acceptCfg tunnel.AcceptConfig
 		if device != nil {
 			services = device.services
+			acceptCfg, err = device.acceptConfig(peers)
+			if err != nil {
+				for _, m := range managers {
+					_ = m.Close()
+				}
+				return js.Undefined(), err
+			}
 		}
 		node, err := gateway.NewNode(gateway.NodeConfig{
 			Domain:   domain,
@@ -119,7 +144,7 @@ func create(this js.Value, args []js.Value) any {
 		if device != nil {
 			devCfg := relay.DeviceConfig{
 				LinkURLs:   device.linkURLs,
-				Handler:    device.handler(node),
+				Handler:    device.handler(node, acceptCfg),
 				BackoffMin: device.backoffMin,
 				BackoffMax: device.backoffMax,
 			}
@@ -150,96 +175,108 @@ func create(this js.Value, args []js.Value) any {
 	})
 }
 
-func parseOptionalIdentity(v js.Value) (tunnel.Identity, bool, error) {
-	if v.IsUndefined() || v.IsNull() {
-		return tunnel.Identity{}, false, nil
+func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]peerConfig, error) {
+	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
+		return nil, errors.New("wellnet: peers object is required")
 	}
-	id, err := parseIdentity(v)
-	if err != nil {
-		return tunnel.Identity{}, false, err
+	names := js.Global().Get("Object").Call("keys", v)
+	if names.Length() == 0 {
+		return nil, errors.New("wellnet: peers object is empty")
 	}
-	return id, true, nil
+	peers := make([]peerConfig, 0, names.Length())
+	for i := 0; i < names.Length(); i++ {
+		name := names.Index(i).String()
+		peer, err := parsePeer(name, v.Get(name), defaultDirect)
+		if err != nil {
+			return nil, err
+		}
+		peers = append(peers, peer)
+	}
+	return peers, nil
 }
 
-func parseFriendConfig(name string, v js.Value, nodeIdentity tunnel.Identity, hasNodeIdentity bool, defaultDirect relay.DirectConfig) (relay.ManagerConfig, error) {
+func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (peerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q config must be an object", name)
+		return peerConfig{}, fmt.Errorf("wellnet: peer %q config must be an object", name)
 	}
-	whipURLs, err := fieldStringList(v, "whipURLs", "whipURL")
+	identity, err := parseIdentity(v.Get("identity"))
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
 	}
-	if len(whipURLs) == 0 {
-		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q requires whipURLs", name)
-	}
-	var identity tunnel.Identity
-	if iv := v.Get("identity"); !iv.IsUndefined() && !iv.IsNull() {
-		identity, err = parseIdentity(iv)
-		if err != nil {
-			return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q: %w", name, err)
-		}
-	} else if hasNodeIdentity {
-		identity = nodeIdentity
-	} else {
-		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q requires identity (or node-level identity)", name)
-	}
-	peerPublic, err := decodeHex(v.Get("peerPublic"), "peerPublic")
+	peerPublic, err := decodeHex(v.Get("peerPublic"), "peers."+name+".peerPublic")
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, err
 	}
 	if len(peerPublic) == 0 {
-		return relay.ManagerConfig{}, fmt.Errorf("wellnet: friend %q requires peerPublic", name)
+		return peerConfig{}, fmt.Errorf("wellnet: peer %q requires peerPublic", name)
 	}
-	psk, err := decodeHex(v.Get("psk"), "psk")
+	psk, err := decodeHex(v.Get("psk"), "peers."+name+".psk")
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, err
+	}
+	if len(psk) > 0 && len(psk) != tunnel.PSKSize {
+		return peerConfig{}, fmt.Errorf("wellnet: peer %q psk must be %d bytes", name, tunnel.PSKSize)
 	}
 	pairingCode := ""
 	if pc := v.Get("pairingCode"); !pc.IsUndefined() && !pc.IsNull() {
 		if pc.Type() != js.TypeString {
-			return relay.ManagerConfig{}, errors.New("wellnet: pairingCode must be a string")
+			return peerConfig{}, fmt.Errorf("wellnet: peer %q pairingCode must be a string", name)
 		}
 		pairingCode = pc.String()
 	}
-	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "handshakeTimeout", 10*time.Second)
+	if len(psk) == 0 && pairingCode == "" {
+		return peerConfig{}, fmt.Errorf("wellnet: peer %q requires psk or pairingCode", name)
+	}
+	var transportMode uint8
+	if tm := v.Get("transportMode"); !tm.IsUndefined() && !tm.IsNull() {
+		transportMode, err = parseTransportMode(tm)
+		if err != nil {
+			return peerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
+		}
+	}
+	whipURLs, err := fieldStringList(v, "whipURLs", "whipURL")
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, err
+	}
+	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "peers."+name+".handshakeTimeout", 10*time.Second)
+	if err != nil {
+		return peerConfig{}, err
 	}
 	direct := defaultDirect
 	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
 		direct, err = parseDirectConfig(dv)
 		if err != nil {
-			return relay.ManagerConfig{}, err
+			return peerConfig{}, err
 		}
 	}
 	offerer := true
 	if of := v.Get("offerer"); !of.IsUndefined() && !of.IsNull() {
 		if of.Type() != js.TypeBoolean {
-			return relay.ManagerConfig{}, errors.New("wellnet: offerer must be a boolean")
+			return peerConfig{}, fmt.Errorf("wellnet: peer %q offerer must be a boolean", name)
 		}
 		offerer = of.Bool()
 	}
-	reconnectMin, err := parseDurationMillis(v.Get("reconnectMin"), "reconnectMin", 0)
+	reconnectMin, err := parseDurationMillis(v.Get("reconnectMin"), "peers."+name+".reconnectMin", 0)
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, err
 	}
-	reconnectMax, err := parseDurationMillis(v.Get("reconnectMax"), "reconnectMax", 0)
+	reconnectMax, err := parseDurationMillis(v.Get("reconnectMax"), "peers."+name+".reconnectMax", 0)
 	if err != nil {
-		return relay.ManagerConfig{}, err
+		return peerConfig{}, err
 	}
-	return relay.ManagerConfig{
-		WhipURLs: whipURLs,
-		Dial: tunnel.DialConfig{
-			Identity:         identity,
-			PeerPublic:       peerPublic,
-			PSK:              psk,
-			PairingCode:      pairingCode,
-			HandshakeTimeout: handshakeTimeout,
-		},
-		Direct:       direct,
-		Offerer:      offerer,
-		ReconnectMin: reconnectMin,
-		ReconnectMax: reconnectMax,
+	return peerConfig{
+		name:             name,
+		identity:         identity,
+		peerPublic:       peerPublic,
+		psk:              psk,
+		pairingCode:      pairingCode,
+		transportMode:    transportMode,
+		whipURLs:         whipURLs,
+		offerer:          offerer,
+		direct:           direct,
+		handshakeTimeout: handshakeTimeout,
+		reconnectMin:     reconnectMin,
+		reconnectMax:     reconnectMax,
 	}, nil
 }
 

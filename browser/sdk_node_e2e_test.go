@@ -103,27 +103,31 @@ func TestSDKNodeFetchAndListen(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 	pageConfig := map[string]any{
-		"visitor1Identity": map[string]string{"private": hex.EncodeToString(visitorID.Private), "public": hex.EncodeToString(visitorID.Public)},
-		"friend1": map[string]any{
-			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep1"},
+		"peerAlice": map[string]any{
+			"identity":     map[string]string{"private": hex.EncodeToString(visitorID.Private), "public": hex.EncodeToString(visitorID.Public)},
 			"peerPublic":   hex.EncodeToString(hostID.Public),
 			"pairingCode":  "123456",
+			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep1"},
 			"reconnectMin": 20,
 			"reconnectMax": 100,
 		},
-		"jsHostIdentity":    map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
-		"jsVisitorIdentity": map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
-		"friend2": map[string]any{
-			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep-node"},
+		"hostPeer": map[string]any{
+			"identity":      map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
+			"peerPublic":    hex.EncodeToString(jsVisitorID.Public),
+			"pairingCode":   "123456",
+			"transportMode": "relay",
+		},
+		"visitorPeer": map[string]any{
+			"identity":     map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
 			"peerPublic":   hex.EncodeToString(jsHostID.Public),
 			"pairingCode":  "123456",
+			"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep-node"},
 			"reconnectMin": 20,
 			"reconnectMax": 100,
 		},
 		"device": map[string]any{
 			"linkURLs":      []string{m.wsURL + "/api/salt/link/ep-node/token-ep-node"},
-			"peers":         map[string]any{"visitor": map[string]any{"public": hex.EncodeToString(jsVisitorID.Public), "pairingCode": "123456"}},
-			"transportMode": "relay",
+			"transportMode": "direct",
 			"backoffMin":    20,
 			"backoffMax":    50,
 		},
@@ -154,22 +158,6 @@ const out = { ok: false };
 try {
   while (!globalThis.WellNet) { await new Promise((r) => setTimeout(r, 1)); }
   const node = await WellNet.create({
-    identity: cfg.visitor1Identity,
-    direct: { policy: "relay_only" },
-    friends: { alice: cfg.friend1 },
-  });
-  const res = await node.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
-    method: "POST",
-    headers: { "X-Test": "from-node" },
-    body: "node-body",
-  });
-  out.fetchStatus = res.status;
-  out.fetchHeader = res.headers.get("x-echo-header") || "";
-  out.fetchText = await res.text();
-  await node.close();
-
-  const host = await WellNet.create({
-    identity: cfg.jsHostIdentity,
     direct: { policy: "relay_only" },
     device: {
       ...cfg.device,
@@ -181,22 +169,37 @@ try {
         up: cfg.upstreamURL,
       },
     },
-    friends: {
-      bob: { ...cfg.friend2, identity: cfg.jsVisitorIdentity },
+    peers: {
+      alice: cfg.peerAlice,
+      bob: cfg.hostPeer,
     },
   });
-  const res2 = await host.fetch("http://js.bob.well.localhost/test", {
+  const res = await node.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
+    method: "POST",
+    headers: { "X-Test": "from-node" },
+    body: "node-body",
+  });
+  out.fetchStatus = res.status;
+  out.fetchHeader = res.headers.get("x-echo-header") || "";
+  out.fetchText = await res.text();
+
+  const visitor = await WellNet.create({
+    direct: { policy: "relay_only" },
+    peers: { bob: cfg.visitorPeer },
+  });
+  const res2 = await visitor.fetch("http://js.bob.well.localhost/test", {
     method: "POST",
     body: "node-host-body",
   });
   out.hostStatus = res2.status;
   out.hostHeader = res2.headers.get("x-js") || "";
   out.hostText = await res2.text();
-  const res3 = await host.fetch("http://up.bob.well.localhost/path?q=1");
+  const res3 = await visitor.fetch("http://up.bob.well.localhost/path?q=1");
   out.upStatus = res3.status;
   out.upHeader = res3.headers.get("x-upstream") || "";
   out.upText = await res3.text();
-  await host.close();
+  await visitor.close();
+  await node.close();
   out.ok = true;
 } catch (err) {
   out.error = String((err && err.stack) || err);

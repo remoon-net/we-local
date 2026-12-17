@@ -218,18 +218,27 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 
 - 构建：`GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm`，页面/Node 加载 `wasm_exec.js` 后初始化，Go 设置 `globalThis.WellNet`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）再 `select {}`，避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环。
-- 统一入口 `WellNet.create(config)` 返回 `node`，同时支持 `friends`（出站）与 `device`（入站）：
+- 统一入口 `WellNet.create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 
 ```js
 const node = await WellNet.create({
-  identity: { private: "<hex>", public: "<hex>" },
   direct: { policy: "auto" }, // Node 无 RTCPeerConnection 时默认 relay_only
-  friends: {
-    alice: { whipURLs: ["wss://..."], peerPublic: "<hex>", psk: "<hex>" },
+  peers: {
+    alice: {
+      identity: { private: "<hex>", public: "<hex>" }, // 我方在 alice 关系中的 key
+      peerPublic: "<hex>",                             // alice 在该关系中的 key
+      psk: "<hex>",
+      whipURLs: ["wss://..."],                         // 有则出站拨号
+    },
+    bob: {
+      identity: { private: "<hex>", public: "<hex>" },
+      peerPublic: "<hex>",
+      pairingCode: "123456",
+      transportMode: "relay",                          // 可选，覆盖 device.transportMode
+    },
   },
   device: {
     linkURLs: ["wss://.../api/salt/link/{ep}/{token}"],
-    peers: { bob: { public: "<hex>", pairingCode: "123456" } },
     services: {
       api: async (req) => new Response("hi " + await req.text(), { status: 200 }),
       web: "http://127.0.0.1:3000", // JS fetch 转发（Node 可直接访问本机端口）
@@ -241,9 +250,10 @@ await node.close();
 ```
 
 - `node.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
-- `device.peers` 支持多个入站好友：通过 `tunnel.AcceptConfig.Resolve`（按节点公钥 `KeyTag`）+ `Verify`（按 peer static key 查表校验 `psk`/`pairingCode`）实现。
+- `peers` 必填；`identity`（我方 per-peer key）与 `peerPublic`（对方 per-peer key）每个 peer 独立；有 `whipURLs` 的 peer 创建 `relay.Manager`（出站）。
+- 入站：`device` 存在时所有 peers 构成 allowlist；按 `KeyTag(peer.identity.public)` 分组建立 `AcceptConfig.Resolve` 映射（支持多个不同身份），`Verify` 按 `peerPublic` 匹配并校验 `psk`/`pairingCode`；同组 peer 可覆盖 `transportMode`，共享 identity 时必须一致。
 - `device` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Node.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
 - `node.close()` 返回 Promise，取消所有 Manager、关闭会话/设备连接与 transport。
 - 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 端无 `RTCPeerConnection`，未显式配置时 `direct.policy` 默认 `relay_only`。
-- 测试：`browser/sdk_e2e_test.go`（Playwright：`create` + `node.fetch()` 访问 Go 节点、`create({device})` 暴露 handler）+ `browser/sdk_node_e2e_test.go`（Node wasm：同一节点同时 `friends` + `device`，验证 `fetch`、handler 与上游转发）。
+- 测试：`browser/sdk_e2e_test.go`（Playwright：`create` + `node.fetch()` 访问 Go 节点、`create({device})` 暴露 handler）+ `browser/sdk_node_e2e_test.go`（Node wasm：同一节点同时出站 peer 与 `device`，验证 per-peer key、`fetch`、handler 与上游转发）。
 - 面向使用者的完整 API/配置说明见 [`sdk/js/README.md`](../sdk/js/README.md)。

@@ -132,6 +132,12 @@
       - 验收：`go test ./gateway/...`、`go test ./browser/...`
       - 依赖：T18
       - 验证：`go test ./...`、`go build ./...`、`GOOS=js GOARCH=wasm go build ./...`、`go vet ./...` 通过（2026-12-17；Node SDK 用例验证同一节点同时 `friends`+`device`）
+- [x] T20 JS SDK 改为单 `peers` 表 + per-peer 密钥
+      - 对应：AC-14、AC-15
+      - 范围：移除节点级 `identity` 与 `friends` / `device.peers` 拆表；`WellNet.create({domain?, direct?, peers, device?})` 中每个 `peers[name]` 独立配置 `identity`/`peerPublic`/`psk|pairingCode`，可选 `whipURLs` 出站、`transportMode` 覆盖 `device.transportMode`；入站按 `KeyTag(identity.public)` 分组 `Resolve` + 按 `peerPublic` `Verify`
+      - 验收：`go test ./browser/...`
+      - 依赖：T19
+      - 验证：`go test ./...`、`go build ./...`、`GOOS=js GOARCH=wasm go build ./...`、`go vet ./...` 通过（2026-12-17；浏览器/Node SDK 用例覆盖 per-peer key、`transportMode` 覆盖与单节点双向）
 
 ## 完成定义
 - [x] 所有 AC 通过
