@@ -138,26 +138,14 @@ func TestSDKNodeFetchAndListen(t *testing.T) {
 		t.Fatalf("marshal node config: %v", err)
 	}
 
-	script := `import fs from 'node:fs';
-import path from 'node:path';
-import util from 'node:util';
+	script := `import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 const dir = process.argv[2];
 const cfg = JSON.parse(process.argv[3]);
-globalThis.fs = fs;
-globalThis.path = path;
-globalThis.TextEncoder = util.TextEncoder;
-globalThis.TextDecoder = util.TextDecoder;
-if (!globalThis.performance) globalThis.performance = performance;
-const wasmExec = fs.readFileSync(path.join(dir, 'wasm_exec.js'), 'utf8');
-(0, eval)(wasmExec);
-const go = new Go();
-const bytes = fs.readFileSync(path.join(dir, 'sdk.wasm'));
-const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
-go.run(instance);
+const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
 const out = { ok: false };
 try {
-  while (!globalThis.WellNet) { await new Promise((r) => setTimeout(r, 1)); }
-  const node = await WellNet.create({
+  const node = await create({
     direct: { policy: "relay_only" },
     device: {
       ...cfg.device,
@@ -183,7 +171,7 @@ try {
   out.fetchHeader = res.headers.get("x-echo-header") || "";
   out.fetchText = await res.text();
 
-  const visitor = await WellNet.create({
+  const visitor = await create({
     direct: { policy: "relay_only" },
     peers: { bob: cfg.visitorPeer },
   });

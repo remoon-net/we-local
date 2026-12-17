@@ -28,7 +28,7 @@ import (
 func buildSDKWasm(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "sdk.wasm"), "./sdk/cmd/wellnet-wasm")
+	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "wellnet.wasm"), "./sdk/cmd/wellnet-wasm")
 	cmd.Dir = ".."
 	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -45,6 +45,9 @@ func buildSDKWasm(t *testing.T) (dir string) {
 	}
 	if err := copyFile(wasmExec, filepath.Join(dir, "wasm_exec.js")); err != nil {
 		t.Fatalf("copy wasm_exec.js: %v", err)
+	}
+	if err := copyFile(filepath.Join("..", "sdk", "js", "index.js"), filepath.Join(dir, "index.js")); err != nil {
+		t.Fatalf("copy sdk/js/index.js: %v", err)
 	}
 	return dir
 }
@@ -154,7 +157,6 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 	indexHTML := `<!doctype html>
 <html><head><meta charset="utf-8"><title>well-net sdk</title></head>
 <body>
-<script src="wasm_exec.js"></script>
 <script>
 window.__wellnetConfig = ` + string(cfgJSON) + `;
 window.__wellnetPhase = "boot";
@@ -163,14 +165,15 @@ setTimeout(() => {
     window.__wellnetResult = JSON.stringify({ ok: false, error: "page timeout at phase " + window.__wellnetPhase });
   }
 }, 35000);
-(async () => {
-  const out = { ok: false };
-  const phase = (p) => { window.__wellnetPhase = p; };
-  try {
-    while (!globalThis.WellNet) { await new Promise((r) => setTimeout(r, 0)); }
-    phase("wasm-ready");
+</script>
+<script type="module">
+import { create } from "./index.js";
+const out = { ok: false };
+const phase = (p) => { window.__wellnetPhase = p; };
+try {
     const cfg = window.__wellnetConfig;
-    const node = await WellNet.create({
+    phase("wasm-loading");
+    const node = await create({
       direct: { policy: "relay_only" },
       peers: { alice: cfg.peerAlice },
     });
@@ -187,7 +190,7 @@ setTimeout(() => {
     await node.close();
     phase("net-closed");
 
-    const host = await WellNet.create({
+    const host = await create({
       direct: { policy: "relay_only" },
       device: {
         ...cfg.device,
@@ -201,7 +204,7 @@ setTimeout(() => {
       peers: { bob: cfg.hostPeer },
     });
     phase("listen-started");
-    const visitor = await WellNet.create({
+    const visitor = await create({
       direct: { policy: "relay_only" },
       peers: { bob: cfg.visitorPeer },
     });
@@ -226,13 +229,6 @@ setTimeout(() => {
     out.error = String((err && err.stack) || err);
   }
   window.__wellnetResult = JSON.stringify(out);
-})();
-</script>
-<script>
-const go = new Go();
-WebAssembly.instantiateStreaming(fetch("sdk.wasm"), go.importObject)
-  .then((result) => { go.run(result.instance); })
-  .catch((err) => { window.__wellnetResult = JSON.stringify({ ok: false, error: "wasm load: " + err }); });
 </script>
 </body></html>
 `
@@ -254,9 +250,9 @@ WebAssembly.instantiateStreaming(fetch("sdk.wasm"), go.importObject)
 			return
 		}
 		switch name {
-		case "sdk.wasm":
+		case "wellnet.wasm":
 			w.Header().Set("Content-Type", "application/wasm")
-		case "wasm_exec.js":
+		case "wasm_exec.js", "index.js":
 			w.Header().Set("Content-Type", "text/javascript")
 		case "index.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

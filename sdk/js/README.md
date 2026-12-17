@@ -3,7 +3,7 @@
 在浏览器（wasm）和 Node.js 中访问好友暴露的 HTTP 服务，或把自己的服务暴露给好友。
 
 - 逻辑地址：`http://<service>.<friend>.well.localhost[:port]/...`（默认 domain 为 `well.localhost`）
-- 统一入口：`WellNet.create(config)` → `node`，一个节点可同时作为访问方（`peers` 带 `whipURLs`）和服务方（`device`）
+- 统一入口：`create(config)` → `node`（底层注册为 `globalThis.WellNet.create`），一个节点可同时作为访问方（`peers` 带 `whipURLs`）和服务方（`device`）
 - 访问：`node.fetch(url, init?)`
 - 关闭：`await node.close()`
 
@@ -12,20 +12,31 @@ WebRTC 直连、WS 中继、Noise、KCP、yamux 等协议都复用 Go 核心；J
 ## 构建
 
 ```sh
-GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm
+GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 ```
 
-还需要 Go 自带的 `wasm_exec.js`：
-
-- `$(go env GOROOT)/lib/wasm/wasm_exec.js`（旧版本在 `misc/wasm/`）
-
-产物 `wellnet.wasm` 不提交。
+`sdk/js/` 下需要同时有 `index.js`、`wellnet.wasm`、`wasm_exec.js`；产物不提交。
 
 ## 加载
 
-加载后 Go 会在 `globalThis.WellNet` 上注册 SDK。`go.run()` 返回的 Promise 不会 resolve（SDK 需要常驻），不要 `await` 它。
+`sdk/js/index.js` 首次调用 `create(config)` 时自动加载同目录的 `wellnet.wasm` 和 `wasm_exec.js`（只需一次，后续调用复用同一 wasm 实例）：
 
-### 浏览器
+```js
+import { create } from "./sdk/js/index.js";
+
+const node = await create({ /* ... */ });
+```
+
+- 也可显式指定地址：`create(config, wasmUrl, wasmExecUrl)`，相对路径按 `index.js` 所在位置解析。
+- 浏览器直接 `import`：需正确 MIME（`.wasm` 为 `application/wasm`，`.js` 为 JavaScript）；不支持 `instantiateStreaming` 或 MIME 不对时自动回退到 `arrayBuffer` 实例化。
+- Node.js 22+（已在 Node 24 验证）直接 `import` 即可，`index.js` 会自动补齐 `fs`/`path` 等 wasm 运行时所需全局；无需手动 `eval(wasm_exec.js)` 或实例化 wasm。
+- 若加载前已手动注入 `globalThis.WellNet`（如页面自行加载了 wasm），`create` 会直接复用，跳过自动初始化。
+- 不支持打包器静态分析 `node:` 内置模块的场景（如直接 import 到浏览器包）时，`node:` 动态导入分支不会在浏览器执行。
+
+### 手动加载（可选）
+
+加载后 Go 会在 `globalThis.WellNet` 上注册 SDK。`go.run()` 返回的 Promise 不会 resolve（SDK 需要常驻），不要 `await` 它。
 
 ```html
 <script src="wasm_exec.js"></script>
@@ -36,56 +47,19 @@ GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm
     go.importObject,
   );
   void go.run(instance);
-
   while (!globalThis.WellNet) {
     await new Promise((r) => setTimeout(r, 0));
   }
-
   const node = await WellNet.create({ /* ... */ });
 </script>
 ```
 
-也可以直接使用 `sdk/js/index.js`（ESM 薄封装，前提是 wasm 已经加载）：
-
-```js
-import { create } from "./sdk/js/index.js";
-
-const node = await create({ /* ... */ });
-```
-
-### Node.js
-
-需要 Node 22+（全局 `WebSocket` / `Request` / `Response` / `Headers`；已在 Node 24 验证）。
-
-```js
-import fs from "node:fs";
-import path from "node:path";
-import util from "node:util";
-
-globalThis.fs = fs;
-globalThis.path = path;
-globalThis.TextEncoder = util.TextEncoder;
-globalThis.TextDecoder = util.TextDecoder;
-globalThis.performance ??= performance;
-
-(0, eval)(fs.readFileSync("wasm_exec.js", "utf8"));
-
-const go = new Go();
-const bytes = fs.readFileSync("wellnet.wasm");
-const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
-void go.run(instance);
-
-while (!globalThis.WellNet) {
-  await new Promise((r) => setTimeout(r, 0));
-}
-```
-
 Node 没有 `RTCPeerConnection`。`direct.policy` 未显式指定时，JS SDK 在 Node 中默认使用 `relay_only`，在浏览器中默认使用 `auto`。
 
-## 统一节点：`WellNet.create(config)`
+## 统一节点：`create(config)`
 
 ```js
-const node = await WellNet.create({
+const node = await create({
   domain: "well.localhost", // 可选
   direct: { policy: "auto" }, // 节点默认直连策略，可被 peer/device 覆盖
 
@@ -189,7 +163,7 @@ await node.close();
 `device` 是节点级入站监听配置（`linkURLs` / `services`）；入站好友的身份与凭证统一来自 `peers` 表（每个 peer 各自的 `identity`/`peerPublic`/`psk`/`pairingCode`）。
 
 ```js
-const node = await WellNet.create({
+const node = await create({
   direct: { policy: "auto" },
   peers: {
     bob: {
@@ -240,7 +214,7 @@ const node = await WellNet.create({
   - 由 JS `fetch` 转发，路径与 query 拼接到上游；上游不可达返回 `502`。
   - Node 可直接访问 `127.0.0.1` 端口；浏览器受同源/CORS 限制。
 
-`WellNet.create` 内部组合 `gateway.Node`（双向）+ `relay.Manager`（有 `whipURLs` 的 peer）+ `relay.ServeDevice` / `tunnel.Accept` / `gateway.Node.ServeSession`（device）+ `relay.RunDirect`。
+`create` 内部组合 `gateway.Node`（双向）+ `relay.Manager`（有 `whipURLs` 的 peer）+ `relay.ServeDevice` / `tunnel.Accept` / `gateway.Node.ServeSession`（device）+ `relay.RunDirect`。
 
 ## 配对与 PSK 说明
 

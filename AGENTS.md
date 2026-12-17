@@ -20,7 +20,7 @@
 | Lint / 格式化 | `gofmt -l . && go vet ./...` |
 | 构建 | `go build ./...` |
 | wasm 编译检查 | `GOOS=js GOARCH=wasm go build ./...` |
-| 构建 JS SDK wasm | `GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm`（产物不提交） |
+| 构建 JS SDK wasm | `GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`（产物不提交；同目录另需 Go 自带 `wasm_exec.js`） |
 | 全量检查（提交前跑这个） | `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` |
 
 ## 目录
@@ -28,7 +28,7 @@
 - `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、yamux、无缝切换
 - `relay/`：salt-linker 设备侧与好友侧接入、WebRTC 信令（阶段 2）
 - `gateway/`：HTTP 服务访问 SDK（逻辑主机 `<service>.<friend>.<domain>`、`Client` / `Host`、yamux stream 上的 HTTP/1.1）
-- `sdk/`：JS SDK（`sdk/cmd/wellnet-wasm` wasm 入口，统一 `WellNet.create`/`node.fetch`/`node.close`；`sdk/js/index.js` ESM 封装；用法见 `sdk/js/README.md`）
+- `sdk/`：JS SDK（`sdk/cmd/wellnet-wasm` wasm 入口，统一 `WellNet.create`/`node.fetch`/`node.close`；`sdk/js/index.js` ESM 封装，首次 `create()` 自动加载同目录 `wellnet.wasm`/`wasm_exec.js`；用法见 `sdk/js/README.md`）
 - `browser/`：wasm 端到端入口 + Playwright/Node 端到端（阶段 2/4）
 - `docs/design.md`：架构与协议设计
 - 不要改：`go.sum`（由 go 命令维护，不手改）

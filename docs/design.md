@@ -216,12 +216,13 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 
 ### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
 
-- 构建：`GOOS=js GOARCH=wasm go build -o wellnet.wasm ./sdk/cmd/wellnet-wasm`，页面/Node 加载 `wasm_exec.js` 后初始化，Go 设置 `globalThis.WellNet`。
+- 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录；Go 设置 `globalThis.WellNet`。
+- 初始化：`sdk/js/index.js` 首次 `create()` 时自动加载同目录 `wasm_exec.js`（动态 import）与 `wellnet.wasm`（浏览器 `instantiateStreaming` + `arrayBuffer` 回退，Node 通过 `fs` 读取并补齐 `fs`/`path` 等全局）并 `go.run`；结果缓存复用，`globalThis.WellNet` 已存在时跳过。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）再 `select {}`，避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环。
-- 统一入口 `WellNet.create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
+- 统一入口 `create(config)`（即 `WellNet.create(config)`）返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 
 ```js
-const node = await WellNet.create({
+const node = await create({
   direct: { policy: "auto" }, // Node 无 RTCPeerConnection 时默认 relay_only
   peers: {
     alice: {
