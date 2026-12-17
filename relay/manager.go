@@ -36,7 +36,7 @@ type ManagerConfig struct {
 // linker, enforces the direct policy, and rebuilds a fresh session whenever the
 // current one ends.
 type Manager struct {
-	cfg ManagerConfig
+	config func() (ManagerConfig, error)
 
 	mu        sync.Mutex
 	current   *tunnel.Session
@@ -50,11 +50,29 @@ type Manager struct {
 
 // NewManager validates cfg and returns a Manager. Call Run to connect.
 func NewManager(cfg ManagerConfig) (*Manager, error) {
-	if len(cfg.WhipURLs) == 0 {
+	return newManager(func() (ManagerConfig, error) { return cfg, nil })
+}
+
+// NewManagerWithConfig is like NewManager but asks cfg for the current
+// configuration on every connection attempt, so changes take effect on the
+// next reconnect.
+func NewManagerWithConfig(cfg func() (ManagerConfig, error)) (*Manager, error) {
+	if cfg == nil {
+		return nil, errors.New("relay: manager config func is required")
+	}
+	return newManager(cfg)
+}
+
+func newManager(cfg func() (ManagerConfig, error)) (*Manager, error) {
+	initial, err := cfg()
+	if err != nil {
+		return nil, err
+	}
+	if len(initial.WhipURLs) == 0 {
 		return nil, errors.New("relay: manager requires at least one whip url")
 	}
 	return &Manager{
-		cfg:     cfg,
+		config:  cfg,
 		ready:   make(chan struct{}),
 		closeCh: make(chan struct{}),
 	}, nil
@@ -77,14 +95,34 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.mu.Unlock()
 	}()
 
-	minBackoff, maxBackoff := m.reconnectBounds()
+	minBackoff, maxBackoff := reconnectBounds(ManagerConfig{})
 	backoff := minBackoff
 	for {
 		if err := runCtx.Err(); err != nil {
 			return m.exitErr(err)
 		}
+		cfg, cfgErr := m.config()
+		if cfgErr == nil {
+			if len(cfg.WhipURLs) == 0 {
+				cfgErr = errors.New("relay: manager requires at least one whip url")
+			}
+		}
+		if cfgErr != nil {
+			if !m.wait(runCtx, backoff) {
+				return m.exitErr(runCtx.Err())
+			}
+			backoff = nextBackoff(backoff, maxBackoff)
+			continue
+		}
+		minBackoff, maxBackoff = reconnectBounds(cfg)
+		if backoff < minBackoff {
+			backoff = minBackoff
+		}
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
 		started := time.Now()
-		sess, err := DialFailover(runCtx, m.cfg.WhipURLs, m.cfg.Dial)
+		sess, err := DialFailover(runCtx, cfg.WhipURLs, cfg.Dial)
 		if err != nil {
 			if runCtx.Err() != nil {
 				return m.exitErr(runCtx.Err())
@@ -104,7 +142,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		sessionCtx, sessionCancel := context.WithCancel(runCtx)
 		directDone := make(chan error, 1)
 		go func() {
-			directDone <- RunDirect(sessionCtx, sess, m.cfg.Offerer, m.cfg.Direct)
+			directDone <- RunDirect(sessionCtx, sess, cfg.Offerer, cfg.Direct)
 		}()
 
 		select {
@@ -149,12 +187,12 @@ func nextBackoff(backoff, max time.Duration) time.Duration {
 	return backoff
 }
 
-func (m *Manager) reconnectBounds() (time.Duration, time.Duration) {
-	min := m.cfg.ReconnectMin
+func reconnectBounds(cfg ManagerConfig) (time.Duration, time.Duration) {
+	min := cfg.ReconnectMin
 	if min <= 0 {
 		min = defaultReconnectMin
 	}
-	max := m.cfg.ReconnectMax
+	max := cfg.ReconnectMax
 	if max <= 0 {
 		max = defaultReconnectMax
 	}

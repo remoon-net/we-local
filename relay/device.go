@@ -45,22 +45,130 @@ type DeviceConfig struct {
 // API salt-linker proxies to the device over yamux: HTTP requests arrive as
 // yamux streams, and friend whip upgrades are accepted as tunnel carriers.
 func ServeDevice(ctx context.Context, cfg DeviceConfig) error {
-	urls := deviceLinkURLs(cfg)
+	return serveDeviceURLs(ctx, cfg, func() (DeviceConfig, error) { return cfg, nil })
+}
+
+// ServeDeviceWithConfig is like ServeDevice but asks cfg for the current
+// configuration on each link reconnect, so handler, link URL, or backoff
+// changes take effect when a link reconnects.
+func ServeDeviceWithConfig(ctx context.Context, cfg func() (DeviceConfig, error)) error {
+	if cfg == nil {
+		return errors.New("relay: device config func is required")
+	}
+	initial, err := cfg()
+	if err != nil {
+		return err
+	}
+	if len(deviceLinkURLs(initial)) == 0 {
+		return errors.New("relay: link url is required")
+	}
+	if initial.Handler == nil {
+		return errors.New("relay: whip handler is required")
+	}
+	return superviseDeviceLinks(ctx, cfg)
+}
+
+type deviceWorker struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+type deviceWorkerExit struct {
+	worker *deviceWorker
+	url    string
+	err    error
+}
+
+func superviseDeviceLinks(ctx context.Context, cfg func() (DeviceConfig, error)) error {
+	workers := make(map[string]*deviceWorker)
+	exitCh := make(chan deviceWorkerExit, 16)
+	var wg sync.WaitGroup
+	defer func() {
+		for _, w := range workers {
+			w.cancel()
+		}
+		wg.Wait()
+	}()
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		current, err := cfg()
+		if err != nil {
+			if !waitBackoff(ctx, defaultBackoffMin) {
+				return ctx.Err()
+			}
+			continue
+		}
+		wanted := make(map[string]struct{})
+		for _, u := range deviceLinkURLs(current) {
+			wanted[u] = struct{}{}
+		}
+		for u, w := range workers {
+			if _, ok := wanted[u]; !ok {
+				w.cancel()
+				delete(workers, u)
+			}
+		}
+		for u := range wanted {
+			if _, ok := workers[u]; ok {
+				continue
+			}
+			wctx, cancel := context.WithCancel(ctx)
+			w := &deviceWorker{cancel: cancel, done: make(chan struct{})}
+			workers[u] = w
+			wg.Add(1)
+			go func(linkURL string, wctx context.Context, w *deviceWorker) {
+				defer wg.Done()
+				defer close(w.done)
+				runErr := serveDeviceLinkWithConfig(wctx, linkURL, cfg)
+				select {
+				case exitCh <- deviceWorkerExit{worker: w, url: linkURL, err: runErr}:
+				case <-ctx.Done():
+				}
+			}(u, wctx, w)
+		}
+		if len(workers) == 0 {
+			if !waitBackoff(ctx, defaultBackoffMin) {
+				return ctx.Err()
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case exit := <-exitCh:
+			if w, ok := workers[exit.url]; ok && w == exit.worker {
+				w.cancel()
+				<-w.done
+				delete(workers, exit.url)
+			}
+			if exit.err != nil {
+				if !waitBackoff(ctx, defaultBackoffMin) {
+					return ctx.Err()
+				}
+			}
+		}
+	}
+}
+
+func serveDeviceURLs(ctx context.Context, initial DeviceConfig, cfg func() (DeviceConfig, error)) error {
+	urls := deviceLinkURLs(initial)
 	if len(urls) == 0 {
 		return errors.New("relay: link url is required")
 	}
-	if cfg.Handler == nil {
+	if initial.Handler == nil {
 		return errors.New("relay: whip handler is required")
 	}
 	if len(urls) == 1 {
-		return serveDeviceLink(ctx, urls[0], cfg)
+		return serveDeviceLinkWithConfig(ctx, urls[0], cfg)
 	}
 	var wg sync.WaitGroup
 	for _, u := range urls {
 		wg.Add(1)
 		go func(linkURL string) {
 			defer wg.Done()
-			_ = serveDeviceLink(ctx, linkURL, cfg)
+			_ = serveDeviceLinkWithConfig(ctx, linkURL, cfg)
 		}(u)
 	}
 	wg.Wait()
@@ -91,6 +199,75 @@ func deviceLinkURLs(cfg DeviceConfig) []string {
 }
 
 func serveDeviceLink(ctx context.Context, linkURL string, cfg DeviceConfig) error {
+	return serveDeviceLinkWithConfig(ctx, linkURL, func() (DeviceConfig, error) { return cfg, nil })
+}
+
+func serveDeviceLinkWithConfig(ctx context.Context, linkURL string, cfgFn func() (DeviceConfig, error)) error {
+	backoff := time.Duration(0)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		cfg, err := cfgFn()
+		if err != nil {
+			if backoff <= 0 {
+				backoff = defaultBackoffMin
+			}
+			if !waitBackoff(ctx, backoff) {
+				return ctx.Err()
+			}
+			backoff = nextBackoff(backoff, defaultBackoffMax)
+			continue
+		}
+		if cfg.Handler == nil {
+			return errors.New("relay: whip handler is required")
+		}
+		if !deviceLinkConfigured(linkURL, cfg) {
+			return nil
+		}
+		minBackoff, maxBackoff := deviceBackoff(cfg)
+		if backoff < minBackoff {
+			backoff = minBackoff
+		}
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+		start := time.Now()
+		_ = serveDeviceOnce(ctx, linkURL, cfg.Handler)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Since(start) >= maxBackoff {
+			backoff = minBackoff
+		}
+		if !waitBackoff(ctx, backoff) {
+			return ctx.Err()
+		}
+		backoff = nextBackoff(backoff, maxBackoff)
+	}
+}
+
+func waitBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func deviceLinkConfigured(linkURL string, cfg DeviceConfig) bool {
+	for _, u := range deviceLinkURLs(cfg) {
+		if u == linkURL {
+			return true
+		}
+	}
+	return false
+}
+
+func deviceBackoff(cfg DeviceConfig) (time.Duration, time.Duration) {
 	minBackoff := cfg.BackoffMin
 	if minBackoff <= 0 {
 		minBackoff = defaultBackoffMin
@@ -102,31 +279,7 @@ func serveDeviceLink(ctx context.Context, linkURL string, cfg DeviceConfig) erro
 	if maxBackoff < minBackoff {
 		maxBackoff = minBackoff
 	}
-	backoff := minBackoff
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		start := time.Now()
-		_ = serveDeviceOnce(ctx, linkURL, cfg.Handler)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Since(start) >= maxBackoff {
-			backoff = minBackoff
-		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
-	}
+	return minBackoff, maxBackoff
 }
 
 func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.Context, carrier.Carrier)) error {

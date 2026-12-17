@@ -14,124 +14,37 @@ import (
 	"sync"
 	"syscall/js"
 
-	"remoon.net/well-net/gateway"
-	"remoon.net/well-net/relay"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-net/sdk"
 )
 
 type nodeHandle struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	node        *gateway.Node
-	managers    []*relay.Manager
-	deviceErrCh <-chan error
-	object      js.Value
-	closeOnce   sync.Once
-	closeDone   chan struct{}
-	closeErr    error
-	exit        chan struct{}
-	exitOnce    sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	node      *sdk.Node
+	object    js.Value
+	closeOnce sync.Once
+	closeDone chan struct{}
+	closeErr  error
+	exit      chan struct{}
+	exitOnce  sync.Once
 }
 
 func newNode(cfg js.Value) (*nodeHandle, error) {
-	if cfg.IsUndefined() || cfg.IsNull() || cfg.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: create config object is required")
-	}
-	domain := ""
-	if v := cfg.Get("domain"); !v.IsUndefined() && !v.IsNull() {
-		if v.Type() != js.TypeString {
-			return nil, errors.New("wellnet: domain must be a string")
-		}
-		domain = v.String()
-	}
-	defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
+	parsed, err := parseConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	peers, err := parsePeers(cfg.Get("peers"), defaultDirect)
+	node, err := sdk.NewNode(parsed)
 	if err != nil {
-		return nil, err
-	}
-	var device *deviceConfig
-	if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
-		device, err = parseDeviceConfig(deviceValue, defaultDirect)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	var outbound []peerConfig
-	for _, peer := range peers {
-		if len(peer.WhipURLs) > 0 {
-			outbound = append(outbound, peer)
-		}
-	}
-	if device == nil && len(outbound) == 0 {
-		return nil, errors.New("wellnet: create requires device or at least one peer with whipURLs")
-	}
-
-	managers := make([]*relay.Manager, 0, len(outbound))
-	sources := make(map[string]gateway.SessionSource, len(outbound))
-	for _, peer := range outbound {
-		mgr, err := relay.NewManager(peer.ManagerConfig)
-		if err != nil {
-			for _, m := range managers {
-				_ = m.Close()
-			}
-			return nil, fmt.Errorf("wellnet: peer %q: %w", peer.name, err)
-		}
-		managers = append(managers, mgr)
-		sources[peer.name] = mgr
-	}
-	var services map[string]http.Handler
-	var acceptCfg tunnel.AcceptConfig
-	if device != nil {
-		services = device.services
-		acceptCfg, err = device.acceptConfig(peers)
-		if err != nil {
-			for _, m := range managers {
-				_ = m.Close()
-			}
-			return nil, err
-		}
-	}
-	node, err := gateway.NewNode(gateway.NodeConfig{
-		Domain:   domain,
-		Friends:  sources,
-		Services: services,
-	})
-	if err != nil {
-		for _, m := range managers {
-			_ = m.Close()
-		}
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-
-	var deviceErrCh <-chan error
-	if device != nil {
-		devCfg := device.DeviceConfig
-		devCfg.Handler = device.handler(node, acceptCfg)
-		errCh := make(chan error, 1)
-		deviceErrCh = errCh
-		go func() {
-			errCh <- relay.ServeDevice(ctx, devCfg)
-		}()
-	}
-	for _, mgr := range managers {
-		go func(m *relay.Manager) {
-			_ = m.Run(ctx)
-		}(mgr)
-	}
-
 	h := &nodeHandle{
-		ctx:         ctx,
-		cancel:      cancel,
-		node:        node,
-		managers:    managers,
-		deviceErrCh: deviceErrCh,
-		closeDone:   make(chan struct{}),
-		exit:        make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
+		node:      node,
+		closeDone: make(chan struct{}),
+		exit:      make(chan struct{}),
 	}
 	obj := js.Global().Get("Object").New()
 	obj.Set("fetch", js.FuncOf(h.fetch))
@@ -160,16 +73,7 @@ func (h *nodeHandle) close(this js.Value, args []js.Value) any {
 	h.closeOnce.Do(func() {
 		go func() {
 			h.cancel()
-			for _, m := range h.managers {
-				_ = m.Close()
-			}
-			_ = h.node.Close()
-			if h.deviceErrCh != nil {
-				err := <-h.deviceErrCh
-				if err != nil && !errors.Is(err, context.Canceled) {
-					h.closeErr = err
-				}
-			}
+			h.closeErr = h.node.Close()
 			close(h.closeDone)
 		}()
 	})

@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 
 	"remoon.net/well-net/tunnel"
 )
@@ -26,8 +27,11 @@ type hostConfig struct {
 
 // host dispatches requests from friends to configured HTTP services.
 type host struct {
-	domain   string
-	services map[string]http.Handler
+	domain string
+
+	mu           sync.RWMutex
+	services     map[string]http.Handler
+	servicesFunc func() map[string]http.Handler
 }
 
 // newHost validates cfg and returns a host.
@@ -68,6 +72,28 @@ func newHost(cfg hostConfig) (*host, error) {
 	return &host{domain: domain, services: services}, nil
 }
 
+func (h *host) setServicesFunc(fn func() map[string]http.Handler) {
+	h.mu.Lock()
+	h.servicesFunc = fn
+	h.mu.Unlock()
+}
+
+func (h *host) lookupService(name string) (http.Handler, bool) {
+	h.mu.RLock()
+	fn := h.servicesFunc
+	services := h.services
+	h.mu.RUnlock()
+	if fn != nil {
+		services = fn()
+	}
+	for service, handler := range services {
+		if strings.EqualFold(service, name) && handler != nil {
+			return handler, true
+		}
+	}
+	return nil, false
+}
+
 // NewUpstream builds a reverse-proxy handler for target. A missing scheme
 // defaults to http.
 func NewUpstream(target string) (http.Handler, error) {
@@ -100,7 +126,7 @@ func (h *host) handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		handler, ok := h.services[service]
+		handler, ok := h.lookupService(service)
 		if !ok {
 			http.Error(w, fmt.Sprintf("%v: %s", ErrUnknownService, service), http.StatusNotFound)
 			return

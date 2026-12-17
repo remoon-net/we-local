@@ -66,6 +66,12 @@ func (n *Node) ProxyHandler() http.Handler {
 	return n.client.handler()
 }
 
+// SetServicesFunc installs a live inbound service provider consulted on every
+// request. Passing nil falls back to the static Services map.
+func (n *Node) SetServicesFunc(fn func() map[string]http.Handler) {
+	n.host.setServicesFunc(fn)
+}
+
 // ServeSession serves inbound friend requests on sess, dispatching by
 // <service>. It blocks until ctx is canceled or sess ends.
 func (n *Node) ServeSession(ctx context.Context, sess *tunnel.Session) error {

@@ -11,13 +11,49 @@ import (
 	"time"
 
 	"remoon.net/well-net/relay"
+	"remoon.net/well-net/sdk"
 	"remoon.net/well-net/tunnel"
 )
 
-type peerConfig struct {
-	name string
-	relay.ManagerConfig
-	transportMode uint8 // 0 means inherit device.transportMode
+type jsConfig struct {
+	domain string
+	direct relay.DirectConfig
+	peers  []sdk.PeerConfig
+	device *sdk.DeviceConfig
+}
+
+func (c *jsConfig) Domain() string                    { return c.domain }
+func (c *jsConfig) Direct() relay.DirectConfig        { return c.direct }
+func (c *jsConfig) Peers() []sdk.PeerConfig           { return c.peers }
+func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.device != nil }
+
+func parseConfig(cfg js.Value) (*jsConfig, error) {
+	if cfg.IsUndefined() || cfg.IsNull() || cfg.Type() != js.TypeObject {
+		return nil, errors.New("wellnet: create config object is required")
+	}
+	domain := ""
+	if v := cfg.Get("domain"); !v.IsUndefined() && !v.IsNull() {
+		if v.Type() != js.TypeString {
+			return nil, errors.New("wellnet: domain must be a string")
+		}
+		domain = v.String()
+	}
+	defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
+	if err != nil {
+		return nil, err
+	}
+	peers, err := parsePeers(cfg.Get("peers"), defaultDirect)
+	if err != nil {
+		return nil, err
+	}
+	var device *sdk.DeviceConfig
+	if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
+		device, err = parseDeviceConfig(deviceValue, defaultDirect)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &jsConfig{domain: domain, direct: defaultDirect, peers: peers, device: device}, nil
 }
 
 func decodeHex(v js.Value, field string) ([]byte, error) {
@@ -182,7 +218,7 @@ func parseBackoff(obj js.Value, field string, def time.Duration) (time.Duration,
 	return parseDurationMillis(obj.Get(field), field, def)
 }
 
-func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]peerConfig, error) {
+func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return nil, errors.New("wellnet: peers object is required")
 	}
@@ -190,7 +226,7 @@ func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]peerConfig, err
 	if names.Length() == 0 {
 		return nil, errors.New("wellnet: peers object is empty")
 	}
-	peers := make([]peerConfig, 0, names.Length())
+	peers := make([]sdk.PeerConfig, 0, names.Length())
 	for i := 0; i < names.Length(); i++ {
 		name := names.Index(i).String()
 		peer, err := parsePeer(name, v.Get(name), defaultDirect)
@@ -202,77 +238,77 @@ func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]peerConfig, err
 	return peers, nil
 }
 
-func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (peerConfig, error) {
+func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return peerConfig{}, fmt.Errorf("wellnet: peer %q config must be an object", name)
+		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q config must be an object", name)
 	}
 	identity, err := parseIdentity(v.Get("identity"))
 	if err != nil {
-		return peerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
+		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
 	}
 	peerPublic, err := decodeHex(v.Get("peerPublic"), "peers."+name+".peerPublic")
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
 	if len(peerPublic) == 0 {
-		return peerConfig{}, fmt.Errorf("wellnet: peer %q requires peerPublic", name)
+		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q requires peerPublic", name)
 	}
 	psk, err := decodeHex(v.Get("psk"), "peers."+name+".psk")
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
 	if len(psk) > 0 && len(psk) != tunnel.PSKSize {
-		return peerConfig{}, fmt.Errorf("wellnet: peer %q psk must be %d bytes", name, tunnel.PSKSize)
+		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q psk must be %d bytes", name, tunnel.PSKSize)
 	}
 	pairingCode := ""
 	if pc := v.Get("pairingCode"); !pc.IsUndefined() && !pc.IsNull() {
 		if pc.Type() != js.TypeString {
-			return peerConfig{}, fmt.Errorf("wellnet: peer %q pairingCode must be a string", name)
+			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q pairingCode must be a string", name)
 		}
 		pairingCode = pc.String()
 	}
 	if len(psk) == 0 && pairingCode == "" {
-		return peerConfig{}, fmt.Errorf("wellnet: peer %q requires psk or pairingCode", name)
+		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q requires psk or pairingCode", name)
 	}
 	var transportMode uint8
 	if tm := v.Get("transportMode"); !tm.IsUndefined() && !tm.IsNull() {
 		transportMode, err = parseTransportMode(tm)
 		if err != nil {
-			return peerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
+			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
 		}
 	}
 	whipURLs, err := fieldStringList(v, "whipURLs", "whipURL")
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
 	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "peers."+name+".handshakeTimeout", 10*time.Second)
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
 	direct := defaultDirect
 	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
 		direct, err = parseDirectConfig(dv)
 		if err != nil {
-			return peerConfig{}, err
+			return sdk.PeerConfig{}, err
 		}
 	}
 	offerer := true
 	if of := v.Get("offerer"); !of.IsUndefined() && !of.IsNull() {
 		if of.Type() != js.TypeBoolean {
-			return peerConfig{}, fmt.Errorf("wellnet: peer %q offerer must be a boolean", name)
+			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q offerer must be a boolean", name)
 		}
 		offerer = of.Bool()
 	}
 	reconnectMin, err := parseDurationMillis(v.Get("reconnectMin"), "peers."+name+".reconnectMin", 0)
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
 	reconnectMax, err := parseDurationMillis(v.Get("reconnectMax"), "peers."+name+".reconnectMax", 0)
 	if err != nil {
-		return peerConfig{}, err
+		return sdk.PeerConfig{}, err
 	}
-	return peerConfig{
-		name: name,
+	return sdk.PeerConfig{
+		Name: name,
 		ManagerConfig: relay.ManagerConfig{
 			WhipURLs: whipURLs,
 			Dial: tunnel.DialConfig{
@@ -287,11 +323,11 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (peerC
 			ReconnectMin: reconnectMin,
 			ReconnectMax: reconnectMax,
 		},
-		transportMode: transportMode,
+		TransportMode: transportMode,
 	}, nil
 }
 
-func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*deviceConfig, error) {
+func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.DeviceConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return nil, errors.New("wellnet: device config object is required")
 	}
@@ -329,16 +365,16 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*deviceCon
 	if err != nil {
 		return nil, err
 	}
-	return &deviceConfig{
+	return &sdk.DeviceConfig{
 		DeviceConfig: relay.DeviceConfig{
 			LinkURLs:   linkURLs,
 			BackoffMin: backoffMin,
 			BackoffMax: backoffMax,
 		},
-		transportMode:    transportMode,
-		handshakeTimeout: handshakeTimeout,
-		direct:           direct,
-		services:         services,
+		TransportMode:    transportMode,
+		HandshakeTimeout: handshakeTimeout,
+		Direct:           direct,
+		Services:         services,
 	}, nil
 }
 

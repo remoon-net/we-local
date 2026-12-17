@@ -3,9 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -13,103 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"syscall/js"
-	"time"
-
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/gateway"
-	"remoon.net/well-net/relay"
-	"remoon.net/well-net/tunnel"
 )
-
-type deviceConfig struct {
-	relay.DeviceConfig
-	transportMode    uint8
-	handshakeTimeout time.Duration
-	direct           relay.DirectConfig
-	services         map[string]http.Handler
-}
-
-func (d *deviceConfig) handler(node *gateway.Node, accept tunnel.AcceptConfig) func(context.Context, carrier.Carrier) {
-	return func(hctx context.Context, c carrier.Carrier) {
-		sess, err := tunnel.Accept(hctx, c, accept)
-		if err != nil {
-			return
-		}
-		defer sess.Close()
-
-		sctx, scancel := context.WithCancel(hctx)
-		defer scancel()
-		go func() {
-			_ = relay.RunDirect(sctx, sess, false, d.direct)
-		}()
-		_ = node.ServeSession(sctx, sess)
-	}
-}
-
-func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, error) {
-	type peerGroup struct {
-		identity      tunnel.Identity
-		transportMode uint8
-		peers         []peerConfig
-	}
-	groups := make(map[[8]byte]*peerGroup, len(peers))
-	for _, peer := range peers {
-		mode := peer.transportMode
-		if mode == 0 {
-			mode = d.transportMode
-		}
-		tag := tunnel.KeyTag(peer.Dial.Identity.Public)
-		g := groups[tag]
-		if g == nil {
-			groups[tag] = &peerGroup{
-				identity:      peer.Dial.Identity,
-				transportMode: mode,
-				peers:         []peerConfig{peer},
-			}
-			continue
-		}
-		if mode != g.transportMode {
-			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity must use the same transportMode")
-		}
-		if !bytes.Equal(g.identity.Private, peer.Dial.Identity.Private) {
-			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity public key have different private keys")
-		}
-		g.peers = append(g.peers, peer)
-	}
-
-	resolve := func(tag [8]byte) (tunnel.AcceptTarget, bool) {
-		g, ok := groups[tag]
-		if !ok {
-			return tunnel.AcceptTarget{}, false
-		}
-		groupPeers := g.peers
-		verify := func(peerStatic []byte, pairingCode string) ([]byte, error) {
-			for _, peer := range groupPeers {
-				if !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
-					continue
-				}
-				if len(peer.Dial.PSK) > 0 {
-					return append([]byte(nil), peer.Dial.PSK...), nil
-				}
-				if len(peer.Dial.PairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.Dial.PairingCode), []byte(pairingCode)) == 1 {
-					return nil, nil
-				}
-				return nil, tunnel.ErrPairing
-			}
-			return nil, tunnel.ErrPairing
-		}
-		return tunnel.AcceptTarget{
-			Identity:      g.identity,
-			TransportMode: g.transportMode,
-			Verify:        verify,
-		}, true
-	}
-	return tunnel.AcceptConfig{
-		TransportMode:    d.transportMode,
-		HandshakeTimeout: d.handshakeTimeout,
-		Resolve:          resolve,
-	}, nil
-}
 
 type handlerResult struct {
 	status  int

@@ -263,6 +263,42 @@ func TestParseHost(t *testing.T) {
 	}
 }
 
+func TestNodeServicesFuncLive(t *testing.T) {
+	node, err := NewNode(NodeConfig{
+		Services: map[string]http.Handler{
+			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "static")
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	current := "first"
+	node.SetServicesFunc(func() map[string]http.Handler {
+		return map[string]http.Handler{
+			"Echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, current)
+			}),
+		}
+	})
+	handler := node.host.handler()
+	for _, want := range []string{"first", "second"} {
+		current = want
+		rec := httptest.NewRecorder()
+		req := mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil)
+		req.Host = "echo.alice.well.localhost"
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if got := rec.Body.String(); got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	}
+	_ = node.Close()
+}
+
 func mustRequest(t *testing.T, method, rawURL string, body io.Reader) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, rawURL, body)
