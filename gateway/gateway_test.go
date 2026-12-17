@@ -299,6 +299,44 @@ func TestNodeServicesFuncLive(t *testing.T) {
 	_ = node.Close()
 }
 
+func TestServeSessionRemoteAddr(t *testing.T) {
+	dialSess, acceptSess := newTestSessionPair(t)
+	node, err := NewNode(NodeConfig{
+		Friends: map[string]SessionSource{"alice": staticSource{sess: dialSess}},
+		Services: map[string]http.Handler{
+			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, r.RemoteAddr)
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- node.ServeSessionRemote(ctx, acceptSess, "127.0.0.2") }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+
+	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil))
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if got := string(body); got != "127.0.0.2:0" {
+		t.Fatalf("RemoteAddr = %q, want 127.0.0.2:0", got)
+	}
+	if err := node.ServeSessionRemote(context.Background(), acceptSess, "not-an-ip"); err == nil {
+		t.Fatal("ServeSessionRemote accepted invalid ip")
+	}
+}
+
 type stubSource struct{}
 
 func (stubSource) Session(context.Context) (*tunnel.Session, error) {

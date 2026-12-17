@@ -55,8 +55,12 @@ func NewNode(cfg Config) (*Node, error) {
 	defaultDirect := cfg.Direct()
 	peers := make(map[string]PeerConfig, len(peerList))
 	for _, peer := range peerList {
-		peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, defaultDirect)
-		peers[peer.Name] = peer
+		normalized, err := normalizePeerConfig(peer)
+		if err != nil {
+			return nil, err
+		}
+		normalized.ManagerConfig = applyDefaultDirect(normalized.ManagerConfig, defaultDirect)
+		peers[normalized.Name] = normalized
 	}
 
 	deviceOpts := DeviceOptions{Direct: defaultDirect}
@@ -191,6 +195,11 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 	if peer.Name == "" {
 		return errors.New("wellnet: empty peer name")
 	}
+	normalized, err := normalizePeerConfig(peer)
+	if err != nil {
+		return err
+	}
+	peer = normalized
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
@@ -217,6 +226,11 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 	if peer.Name == "" {
 		return errors.New("wellnet: empty peer name")
 	}
+	normalized, err := normalizePeerConfig(peer)
+	if err != nil {
+		return err
+	}
+	peer = normalized
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
@@ -503,11 +517,15 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	}
 	defer sess.Close()
 
+	remoteIP := ""
 	if name := matched.get(); name != "" {
 		if !n.trackInbound(name, sess) {
 			return
 		}
 		defer n.untrackInbound(sess)
+		if peer, ok := n.peerConfig(name); ok {
+			remoteIP = peer.IP
+		}
 	}
 
 	sctx, scancel := context.WithCancel(hctx)
@@ -515,6 +533,10 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	go func() {
 		_ = relay.RunDirect(sctx, sess, false, opts.Direct)
 	}()
+	if remoteIP != "" {
+		_ = n.gateway.ServeSessionRemote(sctx, sess, remoteIP)
+		return
+	}
 	_ = n.gateway.ServeSession(sctx, sess)
 }
 

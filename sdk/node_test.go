@@ -122,16 +122,33 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	if err := node.AddPeer(peer); err != nil {
 		t.Fatalf("AddPeer: %v", err)
 	}
+	if stored, ok := node.peerConfig("alice"); !ok || stored.IP != DefaultPeerIP {
+		t.Fatalf("peer IP = %q (ok=%v), want %q", stored.IP, ok, DefaultPeerIP)
+	}
 	if err := node.AddPeer(peer); err == nil {
 		t.Fatal("duplicate AddPeer succeeded")
+	}
+	if err := node.AddPeer(PeerConfig{Name: "bad", IP: "not-an-ip"}); err == nil {
+		t.Fatal("AddPeer accepted invalid IP")
 	}
 	if err := do(100 * time.Millisecond); errors.Is(err, gateway.ErrUnknownFriend) || err == nil {
 		t.Fatalf("Do after add err = %v, want session/dial error", err)
 	}
 
 	peer.WhipURLs = nil
+	peer.IP = "127.0.0.9"
 	if err := node.UpdatePeer(peer); err != nil {
 		t.Fatalf("UpdatePeer: %v", err)
+	}
+	if stored, _ := node.peerConfig("alice"); stored.IP != "127.0.0.9" {
+		t.Fatalf("peer IP after update = %q, want 127.0.0.9", stored.IP)
+	}
+	peer.IP = ""
+	if err := node.UpdatePeer(peer); err != nil {
+		t.Fatalf("UpdatePeer reset IP: %v", err)
+	}
+	if stored, _ := node.peerConfig("alice"); stored.IP != DefaultPeerIP {
+		t.Fatalf("peer IP after empty update = %q, want %q", stored.IP, DefaultPeerIP)
 	}
 	node.mu.Lock()
 	_, hasManager := node.managers["alice"]

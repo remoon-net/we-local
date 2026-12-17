@@ -103,6 +103,7 @@ await node.close();
 | --- | --- | --- | --- |
 | `identity` | `{private, public}` | — | 必填，我方在该 peer 关系里的 X25519 密钥对（hex）；每个 peer 应不同 |
 | `peerPublic` | `string` | — | 必填，对方在该 peer 关系里的公钥（hex） |
+| `ip` | `string` | `127.0.0.2` | 可选，该 peer 入站请求在 HTTP 层的来源 IP（`r.RemoteAddr` 显示为 `<ip>:0`） |
 | `psk` | `string` | — | 关系 PSK（32 字节 hex），用于 Noise IKpsk2 |
 | `pairingCode` | `string` | — | 首次配对码；传入 `psk` 时不校验；与 `psk` 至少提供一个 |
 | `whipURLs` / `whipURL` | `string[]` / `string` | — | 可选，salt-linker 好友侧 whip URL；提供则创建出站 `relay.Manager`，按顺序故障转移 |

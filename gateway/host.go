@@ -137,11 +137,11 @@ func (h *host) handler() http.Handler {
 
 // serveSession serves HTTP requests arriving on session streams until ctx is
 // canceled or sess ends.
-func (h *host) serveSession(ctx context.Context, sess *tunnel.Session) error {
+func (h *host) serveSession(ctx context.Context, sess *tunnel.Session, remote net.Addr) error {
 	if sess == nil {
 		return errors.New("gateway: nil session")
 	}
-	ln := newSessionListener(ctx, sess)
+	ln := newSessionListener(ctx, sess, remote)
 	srv := &http.Server{Handler: h.handler()}
 	errCh := make(chan error, 1)
 	go func() {
@@ -177,12 +177,20 @@ type sessionListener struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	sess   *tunnel.Session
+	remote net.Addr
 }
 
-func newSessionListener(parent context.Context, sess *tunnel.Session) *sessionListener {
+func newSessionListener(parent context.Context, sess *tunnel.Session, remote net.Addr) *sessionListener {
 	ctx, cancel := context.WithCancel(parent)
-	return &sessionListener{ctx: ctx, cancel: cancel, sess: sess}
+	return &sessionListener{ctx: ctx, cancel: cancel, sess: sess, remote: remote}
 }
+
+type remoteAddrConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 
 func (l *sessionListener) Accept() (net.Conn, error) {
 	if err := l.ctx.Err(); err != nil {
@@ -194,6 +202,9 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 			return nil, net.ErrClosed
 		}
 		return nil, err
+	}
+	if l.remote != nil {
+		return remoteAddrConn{Conn: conn, remote: l.remote}, nil
 	}
 	return conn, nil
 }

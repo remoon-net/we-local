@@ -209,6 +209,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 - `Node` 统一双向能力：
   - `Do(req)` / `Fetch(ctx, url)`：返回 `*http.Response`（流式 body）；`ProxyHandler()` 可作为本地 HTTP 网关挂到 `http.Server`。
   - `ServeSession(ctx, sess)`：按 `<service>` 查表分发 `http.Handler` / 上游反代；从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
+  - `ServeSessionRemote(ctx, sess, remoteIP)`：同上，但包装 accepted conn 的 `RemoteAddr()` 为 `<remoteIP>:0`，用于让入站 HTTP handler 看到配置的 peer IP（仅应用层，不改变真实 TCP 来源）。
   - `SetServicesFunc(fn)`：设置入站 service 实时提供器，每个请求重新读取；传 nil 回退到 `NodeConfig.Services`。
   - `SetFriendsFunc(fn)`：设置出站 `SessionSource` 实时提供器，每次请求/拨号重新读取；传 nil 回退到 `NodeConfig.Friends`。
   - `Close()`：释放 transport。
@@ -255,7 +256,7 @@ await node.close();
 ```
 
 - `node.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
-- `peers` 必填；`identity`（我方 per-peer key）与 `peerPublic`（对方 per-peer key）每个 peer 独立；有 `whipURLs` 的 peer 创建 `relay.Manager`（出站）。
+- `peers` 必填；`identity`（我方 per-peer key）与 `peerPublic`（对方 per-peer key）每个 peer 独立；可选 `ip`（默认 `127.0.0.2`，校验合法 IP）用于该 peer 入站会话的 HTTP `RemoteAddr`（`ip:0`）；有 `whipURLs` 的 peer 创建 `relay.Manager`（出站）。
 - 入站：`device` 存在时所有 peers 构成 allowlist；按 `KeyTag(peer.identity.public)` 分组建立 `AcceptConfig.Resolve` 映射（支持多个不同身份），`Verify` 按 `peerPublic` 匹配并校验 `psk`/`pairingCode`；同组 peer 可覆盖 `transportMode`，共享 identity 时必须一致。
 - `device` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Node.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
 - `node.close()` 返回 Promise，取消所有 Manager、关闭会话/设备连接与 transport。

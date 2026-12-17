@@ -282,6 +282,13 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 	if len(psk) == 0 && pairingCode == "" {
 		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q requires psk or pairingCode", name)
 	}
+	ip := ""
+	if iv := v.Get("ip"); !iv.IsUndefined() && !iv.IsNull() {
+		if iv.Type() != js.TypeString {
+			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q ip must be a string", name)
+		}
+		ip = iv.String()
+	}
 	var transportMode uint8
 	if tm := v.Get("transportMode"); !tm.IsUndefined() && !tm.IsNull() {
 		transportMode, err = parseTransportMode(tm)
@@ -321,6 +328,7 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 	}
 	return sdk.PeerConfig{
 		Name: name,
+		IP:   ip,
 		ManagerConfig: relay.ManagerConfig{
 			WhipURLs: whipURLs,
 			Dial: tunnel.DialConfig{

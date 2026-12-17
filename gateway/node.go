@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 
 	"remoon.net/well-net/tunnel"
@@ -77,7 +79,17 @@ func (n *Node) SetFriendsFunc(fn func() map[string]SessionSource) {
 // ServeSession serves inbound friend requests on sess, dispatching by
 // <service>. It blocks until ctx is canceled or sess ends.
 func (n *Node) ServeSession(ctx context.Context, sess *tunnel.Session) error {
-	return n.host.serveSession(ctx, sess)
+	return n.host.serveSession(ctx, sess, nil)
+}
+
+// ServeSessionRemote is like ServeSession but makes inbound requests appear to
+// come from remoteIP (r.RemoteAddr = "<remoteIP>:0").
+func (n *Node) ServeSessionRemote(ctx context.Context, sess *tunnel.Session, remoteIP string) error {
+	ip := net.ParseIP(remoteIP)
+	if ip == nil {
+		return fmt.Errorf("gateway: invalid remote ip %q", remoteIP)
+	}
+	return n.host.serveSession(ctx, sess, &net.TCPAddr{IP: ip, Port: 0})
 }
 
 // Close releases transport resources used by the node.
