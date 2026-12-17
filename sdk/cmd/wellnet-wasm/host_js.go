@@ -48,55 +48,6 @@ func (d *deviceConfig) handler(node *gateway.Node, accept tunnel.AcceptConfig) f
 	}
 }
 
-func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*deviceConfig, error) {
-	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: device config object is required")
-	}
-	linkURLs, err := fieldStringList(v, "linkURLs", "linkURL")
-	if err != nil {
-		return nil, err
-	}
-	if len(linkURLs) == 0 {
-		return nil, errors.New("wellnet: device.linkURLs is required")
-	}
-	services, err := parseServices(v.Get("services"))
-	if err != nil {
-		return nil, err
-	}
-	transportMode, err := parseTransportMode(v.Get("transportMode"))
-	if err != nil {
-		return nil, err
-	}
-	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "device.handshakeTimeout", 10*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	direct := defaultDirect
-	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
-		direct, err = parseDirectConfig(dv)
-		if err != nil {
-			return nil, err
-		}
-	}
-	backoffMin, err := parseBackoff(v, "backoffMin", 0)
-	if err != nil {
-		return nil, err
-	}
-	backoffMax, err := parseBackoff(v, "backoffMax", 0)
-	if err != nil {
-		return nil, err
-	}
-	return &deviceConfig{
-		linkURLs:         linkURLs,
-		transportMode:    transportMode,
-		handshakeTimeout: handshakeTimeout,
-		direct:           direct,
-		backoffMin:       backoffMin,
-		backoffMax:       backoffMax,
-		services:         services,
-	}, nil
-}
-
 func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, error) {
 	type peerGroup struct {
 		identity      tunnel.Identity
@@ -160,34 +111,6 @@ func (d *deviceConfig) acceptConfig(peers []peerConfig) (tunnel.AcceptConfig, er
 		HandshakeTimeout: d.handshakeTimeout,
 		Resolve:          resolve,
 	}, nil
-}
-
-func parseServices(v js.Value) (map[string]http.Handler, error) {
-	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: services object is required")
-	}
-	names := js.Global().Get("Object").Call("keys", v)
-	if names.Length() == 0 {
-		return nil, errors.New("wellnet: services object is empty")
-	}
-	services := make(map[string]http.Handler, names.Length())
-	for i := 0; i < names.Length(); i++ {
-		name := names.Index(i).String()
-		svc := v.Get(name)
-		switch svc.Type() {
-		case js.TypeString:
-			h, err := newJSUpstreamHandler(svc.String())
-			if err != nil {
-				return nil, fmt.Errorf("wellnet: service %q: %w", name, err)
-			}
-			services[name] = h
-		case js.TypeFunction:
-			services[name] = newJSHandler(svc)
-		default:
-			return nil, fmt.Errorf("wellnet: service %q must be a handler function or upstream URL string", name)
-		}
-	}
-	return services, nil
 }
 
 type handlerResult struct {

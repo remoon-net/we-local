@@ -7,14 +7,17 @@ import (
 	"time"
 )
 
-var createFunc js.Func
-
 func main() {
-	createFunc = js.FuncOf(create)
+	init := js.Global().Get("__wellnetInit")
+	ready, resolve, reject := newPromise()
+	init.Set("result", ready)
 
-	api := js.Global().Get("Object").New()
-	api.Set("create", createFunc)
-	js.Global().Set("WellNet", api)
+	h, err := newNode(init.Get("config"))
+	if err != nil {
+		reject.Invoke(jsError(err))
+		return
+	}
+	resolve.Invoke(h.object)
 
 	// Keep the runtime alive without tripping wasm's single-thread deadlock
 	// check: a pending timer makes the scheduler pause and return to JS.
@@ -23,5 +26,5 @@ func main() {
 			time.Sleep(time.Hour)
 		}
 	}()
-	select {}
+	<-h.exit
 }

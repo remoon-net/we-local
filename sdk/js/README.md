@@ -3,11 +3,11 @@
 在浏览器（wasm）和 Node.js 中访问好友暴露的 HTTP 服务，或把自己的服务暴露给好友。
 
 - 逻辑地址：`http://<service>.<friend>.well.localhost[:port]/...`（默认 domain 为 `well.localhost`）
-- 统一入口：`create(config)` → `node`（底层注册为 `globalThis.WellNet.create`），一个节点可同时作为访问方（`peers` 带 `whipURLs`）和服务方（`device`）
+- 统一入口：`create(config)` → `node`，一个节点可同时作为访问方（`peers` 带 `whipURLs`）和服务方（`device`）
 - 访问：`node.fetch(url, init?)`
 - 关闭：`await node.close()`
 
-WebRTC 直连、WS 中继、Noise、KCP、yamux 等协议都复用 Go 核心；JS 层只负责配置、Request/Response 桥接和 JS handler 调度。
+WebRTC 直连、WS 中继、Noise、KCP、yamux 等协议都复用 Go 核心；JS 层只负责配置传递、Request/Response 桥接和 JS handler 调度。
 
 ## 构建
 
@@ -20,7 +20,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 
 ## 加载
 
-`sdk/js/index.js` 首次调用 `create(config)` 时自动加载同目录的 `wellnet.wasm` 和 `wasm_exec.js`（只需一次，后续调用复用同一 wasm 实例）：
+`sdk/js/index.js` 自动加载同目录的 `wellnet.wasm` 和 `wasm_exec.js`（与 `well-jsnet` 类似：配置传给 Go，由 Go `main` 解析并返回 `result` Promise）：
 
 ```js
 import { create } from "./sdk/js/index.js";
@@ -28,31 +28,10 @@ import { create } from "./sdk/js/index.js";
 const node = await create({ /* ... */ });
 ```
 
+- 每次 `create(config)` 启动独立的 wasm 实例（编译后的 `WebAssembly.Module` 会缓存复用），`node.close()` 完成清理后该实例退出。
 - 也可显式指定地址：`create(config, wasmUrl, wasmExecUrl)`，相对路径按 `index.js` 所在位置解析。
-- 浏览器直接 `import`：需正确 MIME（`.wasm` 为 `application/wasm`，`.js` 为 JavaScript）；不支持 `instantiateStreaming` 或 MIME 不对时自动回退到 `arrayBuffer` 实例化。
+- 浏览器直接 `import`：需正确 MIME（`.wasm` 为 `application/wasm`，`.js` 为 JavaScript）；不支持 `compileStreaming` 或 MIME 不对时自动回退到 `arrayBuffer`。
 - Node.js 22+（已在 Node 24 验证）直接 `import` 即可，`index.js` 会自动补齐 `fs`/`path` 等 wasm 运行时所需全局；无需手动 `eval(wasm_exec.js)` 或实例化 wasm。
-- 若加载前已手动注入 `globalThis.WellNet`（如页面自行加载了 wasm），`create` 会直接复用，跳过自动初始化。
-- 不支持打包器静态分析 `node:` 内置模块的场景（如直接 import 到浏览器包）时，`node:` 动态导入分支不会在浏览器执行。
-
-### 手动加载（可选）
-
-加载后 Go 会在 `globalThis.WellNet` 上注册 SDK。`go.run()` 返回的 Promise 不会 resolve（SDK 需要常驻），不要 `await` 它。
-
-```html
-<script src="wasm_exec.js"></script>
-<script type="module">
-  const go = new Go();
-  const { instance } = await WebAssembly.instantiateStreaming(
-    fetch("wellnet.wasm"),
-    go.importObject,
-  );
-  void go.run(instance);
-  while (!globalThis.WellNet) {
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  const node = await WellNet.create({ /* ... */ });
-</script>
-```
 
 Node 没有 `RTCPeerConnection`。`direct.policy` 未显式指定时，JS SDK 在 Node 中默认使用 `relay_only`，在浏览器中默认使用 `auto`。
 
@@ -238,5 +217,5 @@ const node = await create({
 go test ./browser/... -run 'TestSDK(Browser|Node)FetchAndListen'
 ```
 
-- `TestSDKBrowserFetchAndListen`：Playwright 浏览器中 `WellNet.create` + `node.fetch()` 访问 Go 节点，以及浏览器 `create({device})` 暴露 JS handler 服务。
+- `TestSDKBrowserFetchAndListen`：Playwright 浏览器中 `create` + `node.fetch()` 访问 Go 节点，以及浏览器 `create({device})` 暴露 JS handler 服务。
 - `TestSDKNodeFetchAndListen`：Node 加载 wasm，验证同一节点同时包含出站 peer 与 `device` 时的 `node.fetch()`、JS handler 与上游 URL 转发。

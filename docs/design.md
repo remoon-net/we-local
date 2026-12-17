@@ -217,9 +217,10 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 ### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
 
 - 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录；Go 设置 `globalThis.WellNet`。
-- 初始化：`sdk/js/index.js` 首次 `create()` 时自动加载同目录 `wasm_exec.js`（动态 import）与 `wellnet.wasm`（浏览器 `instantiateStreaming` + `arrayBuffer` 回退，Node 通过 `fs` 读取并补齐 `fs`/`path` 等全局）并 `go.run`；结果缓存复用，`globalThis.WellNet` 已存在时跳过。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
-- 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）再 `select {}`，避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环。
-- 统一入口 `create(config)`（即 `WellNet.create(config)`）返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
+- 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__wellnetInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
+- Go 端按文件拆分：`config_js.go`（配置解析）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
+- 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。
+- 统一入口 `create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 
 ```js
 const node = await create({

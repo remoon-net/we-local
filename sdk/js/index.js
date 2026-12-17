@@ -4,7 +4,8 @@
 const DEFAULT_WASM_URL = new URL("./wellnet.wasm", import.meta.url);
 const DEFAULT_WASM_EXEC_URL = new URL("./wasm_exec.js", import.meta.url);
 
-let initPromise;
+let runtimePromise;
+const modulePromises = new Map();
 
 function resolveURL(value, fallback) {
   if (value === undefined || value === null) return fallback;
@@ -46,31 +47,9 @@ async function readFileBytes(url) {
   throw new Error(`well-net: cannot read ${url}: fs is not available`);
 }
 
-async function instantiateWasm(url, importObject) {
-  if (url.protocol === "file:") {
-    const { instance } = await WebAssembly.instantiate(await readFileBytes(url), importObject);
-    return instance;
-  }
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`well-net: failed to load ${url}: ${resp.status} ${resp.statusText}`);
-  }
-  if (typeof WebAssembly.instantiateStreaming === "function") {
-    try {
-      const { instance } = await WebAssembly.instantiateStreaming(resp.clone(), importObject);
-      return instance;
-    } catch (_) {
-      // Fall back to arrayBuffer for servers not sending application/wasm.
-    }
-  }
-  const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), importObject);
-  return instance;
-}
-
-async function init(wasmUrl, wasmExecUrl) {
-  if (globalThis.WellNet) return globalThis.WellNet;
-  if (!initPromise) {
-    initPromise = (async () => {
+async function ensureRuntime(wasmExecUrl) {
+  if (!runtimePromise) {
+    runtimePromise = (async () => {
       await setupNodeGlobals();
       if (!globalThis.Go) {
         await import(wasmExecUrl.href);
@@ -79,35 +58,73 @@ async function init(wasmUrl, wasmExecUrl) {
       if (typeof Go !== "function") {
         throw new Error(`well-net: ${wasmExecUrl} did not define Go`);
       }
-      const go = new Go();
-      const instance = await instantiateWasm(wasmUrl, go.importObject);
-      const run = go.run(instance);
-      let runErr;
-      if (run && typeof run.catch === "function") {
-        run.catch((err) => {
-          runErr = err;
-        });
-      }
-      for (let i = 0; !globalThis.WellNet; i++) {
-        if (runErr) throw runErr;
-        if (i > 1000) throw new Error("well-net: wasm exited before registering WellNet");
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      return globalThis.WellNet;
+      return Go;
     })().catch((err) => {
-      initPromise = undefined;
+      runtimePromise = undefined;
       throw err;
     });
   }
-  return initPromise;
+  return await runtimePromise;
+}
+
+async function compileWasm(url) {
+  if (url.protocol === "file:") {
+    return await WebAssembly.compile(await readFileBytes(url));
+  }
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`well-net: failed to load ${url}: ${resp.status} ${resp.statusText}`);
+  }
+  if (typeof WebAssembly.compileStreaming === "function") {
+    try {
+      return await WebAssembly.compileStreaming(resp.clone());
+    } catch (_) {
+      // Fall back to arrayBuffer for servers not sending application/wasm.
+    }
+  }
+  return await WebAssembly.compile(await resp.arrayBuffer());
+}
+
+async function loadModule(url) {
+  const key = url.href;
+  let p = modulePromises.get(key);
+  if (!p) {
+    p = compileWasm(url).catch((err) => {
+      modulePromises.delete(key);
+      throw err;
+    });
+    modulePromises.set(key, p);
+  }
+  return await p;
 }
 
 export async function create(config, wasmUrl, wasmExecUrl) {
-  const api = await init(
-    resolveURL(wasmUrl, DEFAULT_WASM_URL),
-    resolveURL(wasmExecUrl, DEFAULT_WASM_EXEC_URL),
-  );
-  return await api.create(config);
+  const Go = await ensureRuntime(resolveURL(wasmExecUrl, DEFAULT_WASM_EXEC_URL));
+  const module = await loadModule(resolveURL(wasmUrl, DEFAULT_WASM_URL));
+  const go = new Go();
+  const resume = go._resume.bind(go);
+  go._resume = () => {
+    if (!go.exited) resume();
+  };
+  const instance = await WebAssembly.instantiate(module, go.importObject);
+  const init = { config, result: null };
+  globalThis.__wellnetInit = init;
+  try {
+    go.run(instance);
+  } finally {
+    globalThis.__wellnetInit = undefined;
+  }
+  const exited = go._exitPromise;
+  if (exited && typeof exited.then === "function") {
+    exited.then(() => {
+      for (const id of go._scheduledTimeouts?.values() ?? []) clearTimeout(id);
+      go._scheduledTimeouts?.clear();
+    });
+  }
+  if (!init.result) {
+    throw new Error("well-net: wasm did not initialize");
+  }
+  return await init.result;
 }
 
 export default { create };
