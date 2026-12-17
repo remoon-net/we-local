@@ -4,11 +4,30 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"fmt"
+	"sync"
 
 	"remoon.net/well-net/tunnel"
 )
 
-func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig, error) {
+type matchedPeer struct {
+	mu   sync.Mutex
+	name string
+}
+
+func (m *matchedPeer) set(name string) {
+	m.mu.Lock()
+	m.name = name
+	m.mu.Unlock()
+}
+
+func (m *matchedPeer) get() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.name
+}
+
+func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig, *matchedPeer, error) {
+	matched := &matchedPeer{}
 	type peerGroup struct {
 		identity      tunnel.Identity
 		transportMode uint8
@@ -31,10 +50,10 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 			continue
 		}
 		if mode != g.transportMode {
-			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity must use the same transportMode")
+			return tunnel.AcceptConfig{}, nil, fmt.Errorf("wellnet: peers sharing an identity must use the same transportMode")
 		}
 		if !bytes.Equal(g.identity.Private, peer.Dial.Identity.Private) {
-			return tunnel.AcceptConfig{}, fmt.Errorf("wellnet: peers sharing an identity public key have different private keys")
+			return tunnel.AcceptConfig{}, nil, fmt.Errorf("wellnet: peers sharing an identity public key have different private keys")
 		}
 		g.peers = append(g.peers, peer)
 	}
@@ -51,9 +70,11 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 					continue
 				}
 				if len(peer.Dial.PSK) > 0 {
+					matched.set(peer.Name)
 					return append([]byte(nil), peer.Dial.PSK...), nil
 				}
 				if len(peer.Dial.PairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.Dial.PairingCode), []byte(pairingCode)) == 1 {
+					matched.set(peer.Name)
 					return nil, nil
 				}
 				return nil, tunnel.ErrPairing
@@ -70,5 +91,5 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 		TransportMode:    dev.TransportMode,
 		HandshakeTimeout: dev.HandshakeTimeout,
 		Resolve:          resolve,
-	}, nil
+	}, matched, nil
 }

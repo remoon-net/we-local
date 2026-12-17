@@ -53,6 +53,18 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 			return nil, err
 		}
 	}
+	if device == nil {
+		hasOutbound := false
+		for _, peer := range peers {
+			if len(peer.WhipURLs) > 0 {
+				hasOutbound = true
+				break
+			}
+		}
+		if !hasOutbound {
+			return nil, errors.New("wellnet: create requires device or at least one peer with whipURLs")
+		}
+	}
 	return &jsConfig{domain: domain, direct: defaultDirect, peers: peers, device: device}, nil
 }
 

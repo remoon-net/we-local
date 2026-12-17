@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"remoon.net/well-net/tunnel"
@@ -31,9 +30,6 @@ type Node struct {
 
 // NewNode validates cfg and returns a Node.
 func NewNode(cfg NodeConfig) (*Node, error) {
-	if len(cfg.Friends) == 0 && len(cfg.Services) == 0 && len(cfg.Upstreams) == 0 {
-		return nil, errors.New("gateway: node requires friends or services")
-	}
 	c, err := newClient(clientConfig{Domain: cfg.Domain, Friends: cfg.Friends})
 	if err != nil {
 		return nil, err
@@ -70,6 +66,12 @@ func (n *Node) ProxyHandler() http.Handler {
 // request. Passing nil falls back to the static Services map.
 func (n *Node) SetServicesFunc(fn func() map[string]http.Handler) {
 	n.host.setServicesFunc(fn)
+}
+
+// SetFriendsFunc installs a live outbound session-source provider consulted on
+// every request and dial. Passing nil falls back to the static Friends map.
+func (n *Node) SetFriendsFunc(fn func() map[string]SessionSource) {
+	n.client.setFriendsFunc(fn)
 }
 
 // ServeSession serves inbound friend requests on sess, dispatching by

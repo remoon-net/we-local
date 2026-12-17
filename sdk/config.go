@@ -25,9 +25,19 @@ type DeviceConfig struct {
 	Services         map[string]http.Handler
 }
 
-// Config is the node configuration source. Implementations may load values
-// from any backend; the node reads them when it needs them, so a fresh value
-// takes effect on the next reconnect or request.
+// DeviceOptions are the inbound settings replaced as a whole by
+// SetDeviceOptions. Link URLs and services are managed separately.
+type DeviceOptions struct {
+	TransportMode    uint8
+	HandshakeTimeout time.Duration
+	Direct           relay.DirectConfig
+	BackoffMin       time.Duration
+	BackoffMax       time.Duration
+}
+
+// Config is the initial node configuration source. NewNode reads it once;
+// later changes are made imperatively through Node methods (AddPeer /
+// UpdatePeer / RemovePeer, link/service methods, SetDeviceOptions).
 type Config interface {
 	Domain() string
 	Direct() relay.DirectConfig

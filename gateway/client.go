@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 
 	"remoon.net/well-net/tunnel"
 )
@@ -29,9 +30,37 @@ type clientConfig struct {
 // client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
 // requests over yamux streams of the friend's tunnel session.
 type client struct {
-	domain    string
-	friends   map[string]SessionSource
-	transport *http.Transport
+	domain string
+
+	mu          sync.RWMutex
+	friends     map[string]SessionSource
+	friendsFunc func() map[string]SessionSource
+	transport   *http.Transport
+}
+
+func (c *client) setFriendsFunc(fn func() map[string]SessionSource) {
+	c.mu.Lock()
+	c.friendsFunc = fn
+	c.mu.Unlock()
+}
+
+func (c *client) friendSource(name string) (SessionSource, bool) {
+	c.mu.RLock()
+	fn := c.friendsFunc
+	friends := c.friends
+	c.mu.RUnlock()
+	if fn != nil {
+		friends = fn()
+	}
+	if src, ok := friends[name]; ok && src != nil {
+		return src, true
+	}
+	for friend, src := range friends {
+		if strings.EqualFold(friend, name) && src != nil {
+			return src, true
+		}
+	}
+	return nil, false
 }
 
 // newClient validates cfg and returns a client.
@@ -68,7 +97,7 @@ func (c *client) dialContext(ctx context.Context, network, addr string) (net.Con
 	if err != nil {
 		return nil, err
 	}
-	src, ok := c.friends[friend]
+	src, ok := c.friendSource(friend)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownFriend, friend)
 	}
@@ -103,7 +132,7 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := c.friends[friend]; !ok {
+	if _, ok := c.friendSource(friend); !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownFriend, friend)
 	}
 	removeHopByHopHeaders(req.Header)

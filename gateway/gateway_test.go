@@ -299,6 +299,35 @@ func TestNodeServicesFuncLive(t *testing.T) {
 	_ = node.Close()
 }
 
+type stubSource struct{}
+
+func (stubSource) Session(context.Context) (*tunnel.Session, error) {
+	return nil, errors.New("stub session")
+}
+
+func TestNodeFriendsFuncLive(t *testing.T) {
+	node, err := NewNode(NodeConfig{})
+	if err != nil {
+		t.Fatalf("NewNode empty: %v", err)
+	}
+	friends := map[string]SessionSource{}
+	node.SetFriendsFunc(func() map[string]SessionSource { return friends })
+
+	req := mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil)
+	if _, err := node.Do(req); !errors.Is(err, ErrUnknownFriend) {
+		t.Fatalf("Do before add err = %v, want ErrUnknownFriend", err)
+	}
+
+	friends = map[string]SessionSource{"alice": stubSource{}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req = mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil).WithContext(ctx)
+	if _, err := node.Do(req); errors.Is(err, ErrUnknownFriend) {
+		t.Fatalf("Do after add err = %v, want non-unknown-friend error", err)
+	}
+	_ = node.Close()
+}
+
 func mustRequest(t *testing.T, method, rawURL string, body io.Reader) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, rawURL, body)

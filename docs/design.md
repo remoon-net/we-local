@@ -210,9 +210,10 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
   - `Do(req)` / `Fetch(ctx, url)`：返回 `*http.Response`（流式 body）；`ProxyHandler()` 可作为本地 HTTP 网关挂到 `http.Server`。
   - `ServeSession(ctx, sess)`：按 `<service>` 查表分发 `http.Handler` / 上游反代；从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
   - `SetServicesFunc(fn)`：设置入站 service 实时提供器，每个请求重新读取；传 nil 回退到 `NodeConfig.Services`。
+  - `SetFriendsFunc(fn)`：设置出站 `SessionSource` 实时提供器，每次请求/拨号重新读取；传 nil 回退到 `NodeConfig.Friends`。
   - `Close()`：释放 transport。
   - `NewUpstream(target)`：生成反向代理 handler。
-- 内部 `client` / `host` 不单独导出；一个配置里 `Friends` 和 `Services`/`Upstreams` 可同时存在。
+- 内部 `client` / `host` 不单独导出；一个配置里 `Friends` 和 `Services`/`Upstreams` 可同时存在；`NodeConfig` 允许为空，后续可通过 `SetFriendsFunc` / `SetServicesFunc` 动态提供。
 - 错误：`ErrInvalidHost` / `ErrUnknownFriend` / `ErrUnknownService`；本地 `ProxyHandler()` 对应 404/502/504；未知 service 404，上游不可达 502。
 
 ### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
@@ -220,7 +221,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
 - 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
 - 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__wellnetInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - Go 端按文件拆分：`config_js.go`（配置解析并实现 `sdk.Config`）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
-- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Direct`/`Peers`/`Device`）、`PeerConfig`/`DeviceConfig` 与 `Node`（`NewNode`/`Do`/`Fetch`/`Close`）。`sdk.Node` 从 `Config` 读取配置构建 Manager、device 与 `gateway.Node`；配置每次按需读取，peer/device/link 变更在下次重连生效，入站 services 通过 `gateway.Node.SetServicesFunc` 在每次请求生效（接口返回最新值即可，不需要 Watch 机制）。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
+- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Direct`/`Peers`/`Device`）、`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`Do`/`Fetch`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`、`SetServices` / `AddService` / `RemoveService`；没有周期 reconcile 或轮询。允许空配置启动；入站 services 通过 `gateway.Node.SetServicesFunc` 每请求读取当前表，出站 friends 通过 `gateway.Node.SetFriendsFunc` 每请求读取当前 Manager 表。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。
 - 统一入口 `create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 

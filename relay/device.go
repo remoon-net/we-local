@@ -68,6 +68,18 @@ func ServeDeviceWithConfig(ctx context.Context, cfg func() (DeviceConfig, error)
 	return superviseDeviceLinks(ctx, cfg)
 }
 
+// ServeDeviceLink keeps one device link URL connected, reading cfg on each
+// reconnect. Callers manage the active URL set themselves.
+func ServeDeviceLink(ctx context.Context, linkURL string, cfg func() (DeviceConfig, error)) error {
+	if linkURL == "" {
+		return errors.New("relay: link url is required")
+	}
+	if cfg == nil {
+		return errors.New("relay: device config func is required")
+	}
+	return serveDeviceLinkWithConfig(ctx, linkURL, cfg)
+}
+
 type deviceWorker struct {
 	cancel context.CancelFunc
 	done   chan struct{}

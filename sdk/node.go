@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"remoon.net/well-net/carrier"
@@ -13,122 +14,98 @@ import (
 	"remoon.net/well-net/tunnel"
 )
 
-// Node is a running well-net node built from a Config. Outbound managers and
-// the device server are started by NewNode; call Close to stop them.
-type Node struct {
-	cfg         Config
-	ctx         context.Context
-	cancel      context.CancelFunc
-	gateway     *gateway.Node
-	managers    []*relay.Manager
-	deviceErrCh chan error
-
-	closeOnce sync.Once
-	closeErr  error
+type linkWorker struct {
+	cancel context.CancelFunc
 }
 
-// NewNode validates cfg and starts the node. It builds the manager/device set
-// from the current config; peer credential, link, handler, and service changes
-// are picked up on the next reconnect or request.
+// Node is a running well-net node built from a Config. NewNode consumes Config
+// once to build the initial state; later changes are made imperatively through
+// AddPeer / UpdatePeer / RemovePeer, link and service methods, and
+// SetDeviceOptions. Call Close to stop all background work.
+type Node struct {
+	ctx           context.Context
+	cancel        context.CancelFunc
+	gateway       *gateway.Node
+	defaultDirect relay.DirectConfig
+
+	peersMu sync.RWMutex
+	peers   map[string]PeerConfig
+
+	mu       sync.Mutex
+	closed   bool
+	managers map[string]*relay.Manager
+	device   DeviceOptions
+	services map[string]http.Handler
+	links    map[string]*linkWorker
+	inbound  map[*tunnel.Session]string
+
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+}
+
+// NewNode validates cfg and starts the node.
 func NewNode(cfg Config) (*Node, error) {
 	if cfg == nil {
 		return nil, errors.New("wellnet: config is required")
 	}
-	domain := cfg.Domain()
-	defaultDirect := cfg.Direct()
-	peers := cfg.Peers()
-	if err := validatePeers(peers); err != nil {
+	peerList := cfg.Peers()
+	if err := validatePeers(peerList); err != nil {
 		return nil, err
 	}
-	device, hasDevice := cfg.Device()
-	if hasDevice {
+	defaultDirect := cfg.Direct()
+	peers := make(map[string]PeerConfig, len(peerList))
+	for _, peer := range peerList {
+		peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, defaultDirect)
+		peers[peer.Name] = peer
+	}
+
+	deviceOpts := DeviceOptions{Direct: defaultDirect}
+	services := make(map[string]http.Handler)
+	var initialLinks []string
+	if device, ok := cfg.Device(); ok {
 		d := applyDeviceDefaultDirect(*device, defaultDirect)
-		device = &d
-	}
-
-	outbound := make([]PeerConfig, 0, len(peers))
-	for _, peer := range peers {
-		if len(peer.WhipURLs) > 0 {
-			peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, defaultDirect)
-			outbound = append(outbound, peer)
-		}
-	}
-	if !hasDevice && len(outbound) == 0 {
-		return nil, errors.New("wellnet: config requires device or at least one peer with whipURLs")
-	}
-
-	var managers []*relay.Manager
-	sources := make(map[string]gateway.SessionSource, len(outbound))
-	closeManagers := func() {
-		for _, m := range managers {
-			_ = m.Close()
-		}
-	}
-	for _, peer := range outbound {
-		name := peer.Name
-		mgr, err := relay.NewManagerWithConfig(func() (relay.ManagerConfig, error) {
-			p, ok := findPeer(cfg.Peers(), name)
-			if !ok {
-				return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q not found", name)
-			}
-			if len(p.WhipURLs) == 0 {
-				return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q requires whipURLs", name)
-			}
-			return applyDefaultDirect(p.ManagerConfig, cfg.Direct()), nil
-		})
-		if err != nil {
-			closeManagers()
-			return nil, fmt.Errorf("wellnet: peer %q: %w", name, err)
-		}
-		managers = append(managers, mgr)
-		sources[name] = mgr
-	}
-
-	var services map[string]http.Handler
-	if hasDevice {
-		services = device.Services
-		if _, err := acceptConfigFor(*device, peers); err != nil {
-			closeManagers()
+		if _, _, err := acceptConfigFor(d, peerList); err != nil {
 			return nil, err
 		}
+		deviceOpts = deviceOptionsFrom(d)
+		var err error
+		services, err = normalizeServices(d.Services)
+		if err != nil {
+			return nil, err
+		}
+		initialLinks = linkURLsFromConfig(d.DeviceConfig)
 	}
 
-	gw, err := gateway.NewNode(gateway.NodeConfig{
-		Domain:   domain,
-		Friends:  sources,
-		Services: services,
-	})
+	gw, err := gateway.NewNode(gateway.NodeConfig{Domain: cfg.Domain()})
 	if err != nil {
-		closeManagers()
 		return nil, err
 	}
-	gw.SetServicesFunc(func() map[string]http.Handler {
-		dev, ok := cfg.Device()
-		if !ok {
-			return nil
-		}
-		return dev.Services
-	})
-
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
-		cfg:      cfg,
-		ctx:      ctx,
-		cancel:   cancel,
-		gateway:  gw,
-		managers: managers,
+		ctx:           ctx,
+		cancel:        cancel,
+		gateway:       gw,
+		defaultDirect: defaultDirect,
+		peers:         peers,
+		managers:      make(map[string]*relay.Manager),
+		device:        deviceOpts,
+		services:      services,
+		links:         make(map[string]*linkWorker),
+		inbound:       make(map[*tunnel.Session]string),
 	}
-	if hasDevice {
-		n.deviceErrCh = make(chan error, 1)
-		go func() {
-			n.deviceErrCh <- relay.ServeDeviceWithConfig(ctx, n.deviceConfig)
-		}()
+	gw.SetFriendsFunc(n.friendSources)
+	gw.SetServicesFunc(n.serviceHandlers)
+
+	n.mu.Lock()
+	for name, peer := range peers {
+		if len(peer.WhipURLs) > 0 {
+			n.startManagerLocked(name)
+		}
 	}
-	for _, mgr := range managers {
-		go func(m *relay.Manager) {
-			_ = m.Run(ctx)
-		}(mgr)
+	for _, linkURL := range initialLinks {
+		n.startLinkLocked(linkURL)
 	}
+	n.mu.Unlock()
 	return n, nil
 }
 
@@ -146,23 +123,377 @@ func validatePeers(peers []PeerConfig) error {
 	return nil
 }
 
-func (n *Node) deviceConfig() (relay.DeviceConfig, error) {
-	dev, ok := n.cfg.Device()
-	if !ok {
-		return relay.DeviceConfig{}, errors.New("wellnet: device config unavailable")
+func (n *Node) peerConfig(name string) (PeerConfig, bool) {
+	n.peersMu.RLock()
+	defer n.peersMu.RUnlock()
+	peer, ok := n.peers[name]
+	return peer, ok
+}
+
+func (n *Node) currentPeers() []PeerConfig {
+	n.peersMu.RLock()
+	defer n.peersMu.RUnlock()
+	peers := make([]PeerConfig, 0, len(n.peers))
+	for _, peer := range n.peers {
+		peers = append(peers, peer)
 	}
-	d := applyDeviceDefaultDirect(*dev, n.cfg.Direct())
-	d.Handler = n.handleCarrier
-	return d.DeviceConfig, nil
+	return peers
+}
+
+func (n *Node) friendSources() map[string]gateway.SessionSource {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	sources := make(map[string]gateway.SessionSource, len(n.managers))
+	for name, mgr := range n.managers {
+		sources[name] = mgr
+	}
+	return sources
+}
+
+func (n *Node) serviceHandlers() map[string]http.Handler {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	handlers := make(map[string]http.Handler, len(n.services))
+	for name, handler := range n.services {
+		handlers[name] = handler
+	}
+	return handlers
+}
+
+func (n *Node) startManagerLocked(name string) {
+	if n.managers[name] != nil {
+		return
+	}
+	mgr, err := relay.NewManagerWithConfig(func() (relay.ManagerConfig, error) {
+		peer, ok := n.peerConfig(name)
+		if !ok {
+			return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q not found", name)
+		}
+		if len(peer.WhipURLs) == 0 {
+			return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q requires whipURLs", name)
+		}
+		return peer.ManagerConfig, nil
+	})
+	if err != nil {
+		return
+	}
+	n.managers[name] = mgr
+	n.wg.Add(1)
+	go func(m *relay.Manager) {
+		defer n.wg.Done()
+		_ = m.Run(n.ctx)
+	}(mgr)
+}
+
+// AddPeer adds a friend relationship. Peers with whipURLs also get an outbound
+// Manager; all peers are used for inbound handshake verification.
+func (n *Node) AddPeer(peer PeerConfig) error {
+	if peer.Name == "" {
+		return errors.New("wellnet: empty peer name")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	n.peersMu.Lock()
+	if _, ok := n.peers[peer.Name]; ok {
+		n.peersMu.Unlock()
+		return fmt.Errorf("wellnet: peer %q already exists", peer.Name)
+	}
+	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
+	n.peers[peer.Name] = peer
+	n.peersMu.Unlock()
+	if len(peer.WhipURLs) > 0 {
+		n.startManagerLocked(peer.Name)
+	}
+	return nil
+}
+
+// UpdatePeer replaces an existing friend relationship. Manager changes take
+// effect on the next reconnect; adding or removing whipURLs starts or stops the
+// outbound Manager immediately.
+func (n *Node) UpdatePeer(peer PeerConfig) error {
+	if peer.Name == "" {
+		return errors.New("wellnet: empty peer name")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	n.peersMu.Lock()
+	if _, ok := n.peers[peer.Name]; !ok {
+		n.peersMu.Unlock()
+		return fmt.Errorf("wellnet: peer %q not found", peer.Name)
+	}
+	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
+	n.peers[peer.Name] = peer
+	n.peersMu.Unlock()
+	if len(peer.WhipURLs) > 0 {
+		n.startManagerLocked(peer.Name)
+		return nil
+	}
+	if mgr := n.managers[peer.Name]; mgr != nil {
+		delete(n.managers, peer.Name)
+		_ = mgr.Close()
+	}
+	return nil
+}
+
+// RemovePeer removes a friend relationship, closes its outbound Manager and
+// session, and closes inbound sessions authenticated as that peer.
+func (n *Node) RemovePeer(name string) error {
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return errors.New("wellnet: node is closed")
+	}
+	n.peersMu.Lock()
+	delete(n.peers, name)
+	n.peersMu.Unlock()
+	mgr := n.managers[name]
+	delete(n.managers, name)
+	var sessions []*tunnel.Session
+	for sess, peerName := range n.inbound {
+		if peerName == name {
+			sessions = append(sessions, sess)
+			delete(n.inbound, sess)
+		}
+	}
+	n.mu.Unlock()
+
+	if mgr != nil {
+		_ = mgr.Close()
+	}
+	for _, sess := range sessions {
+		_ = sess.Close()
+	}
+	return nil
+}
+
+func (n *Node) startLinkLocked(linkURL string) {
+	if linkURL == "" || n.links[linkURL] != nil {
+		return
+	}
+	lctx, cancel := context.WithCancel(n.ctx)
+	worker := &linkWorker{cancel: cancel}
+	n.links[linkURL] = worker
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		_ = relay.ServeDeviceLink(lctx, linkURL, n.deviceConfig)
+		n.mu.Lock()
+		if n.links[linkURL] == worker {
+			delete(n.links, linkURL)
+		}
+		n.mu.Unlock()
+	}()
+}
+
+func (n *Node) stopLinkLocked(linkURL string) {
+	worker := n.links[linkURL]
+	if worker == nil {
+		return
+	}
+	delete(n.links, linkURL)
+	worker.cancel()
+}
+
+func (n *Node) deviceConfig() (relay.DeviceConfig, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cfg := relay.DeviceConfig{
+		BackoffMin: n.device.BackoffMin,
+		BackoffMax: n.device.BackoffMax,
+		Handler:    n.handleCarrier,
+	}
+	for linkURL := range n.links {
+		cfg.LinkURLs = append(cfg.LinkURLs, linkURL)
+	}
+	return cfg, nil
+}
+
+// SetDeviceOptions replaces the inbound transport settings. They apply to new
+// handshakes and reconnects; link URLs and services are unaffected.
+func (n *Node) SetDeviceOptions(opts DeviceOptions) error {
+	if !directConfigured(opts.Direct) {
+		opts.Direct = n.defaultDirect
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	n.device = opts
+	return nil
+}
+
+// AddLinkURL starts a device link connection to linkURL.
+func (n *Node) AddLinkURL(linkURL string) error {
+	if linkURL == "" {
+		return errors.New("wellnet: empty link url")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	if n.links[linkURL] != nil {
+		return fmt.Errorf("wellnet: link url already exists")
+	}
+	n.startLinkLocked(linkURL)
+	return nil
+}
+
+// RemoveLinkURL stops the device link connection to linkURL.
+func (n *Node) RemoveLinkURL(linkURL string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	n.stopLinkLocked(linkURL)
+	return nil
+}
+
+// SetLinkURLs replaces the active device link URLs.
+func (n *Node) SetLinkURLs(urls []string) error {
+	desired := make(map[string]struct{}, len(urls))
+	for _, u := range urls {
+		if u == "" {
+			return errors.New("wellnet: empty link url")
+		}
+		desired[u] = struct{}{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	for linkURL := range n.links {
+		if _, ok := desired[linkURL]; !ok {
+			n.stopLinkLocked(linkURL)
+		}
+	}
+	for linkURL := range desired {
+		n.startLinkLocked(linkURL)
+	}
+	return nil
+}
+
+func normalizeServices(services map[string]http.Handler) (map[string]http.Handler, error) {
+	normalized := make(map[string]http.Handler, len(services))
+	for name, handler := range services {
+		key, err := validateService(name, handler)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := normalized[key]; exists {
+			return nil, fmt.Errorf("wellnet: duplicate service %q", key)
+		}
+		normalized[key] = handler
+	}
+	return normalized, nil
+}
+
+func validateService(name string, handler http.Handler) (string, error) {
+	key := strings.ToLower(name)
+	if key == "" {
+		return "", errors.New("wellnet: empty service name")
+	}
+	if handler == nil {
+		return "", fmt.Errorf("wellnet: service %q has nil handler", key)
+	}
+	return key, nil
+}
+
+// SetServices replaces all inbound service handlers. They apply on the next
+// HTTP request.
+func (n *Node) SetServices(services map[string]http.Handler) error {
+	normalized, err := normalizeServices(services)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	n.services = normalized
+	return nil
+}
+
+// AddService adds one inbound service handler.
+func (n *Node) AddService(name string, handler http.Handler) error {
+	key, err := validateService(name, handler)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	if _, exists := n.services[key]; exists {
+		return fmt.Errorf("wellnet: service %q already exists", key)
+	}
+	n.services[key] = handler
+	return nil
+}
+
+// RemoveService removes one inbound service handler.
+func (n *Node) RemoveService(name string) error {
+	key := strings.ToLower(name)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("wellnet: node is closed")
+	}
+	delete(n.services, key)
+	return nil
+}
+
+func linkURLsFromConfig(cfg relay.DeviceConfig) []string {
+	seen := make(map[string]struct{}, len(cfg.LinkURLs)+1)
+	urls := make([]string, 0, len(cfg.LinkURLs)+1)
+	add := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		urls = append(urls, u)
+	}
+	add(cfg.LinkURL)
+	for _, u := range cfg.LinkURLs {
+		add(u)
+	}
+	return urls
+}
+
+func deviceOptionsFrom(dev DeviceConfig) DeviceOptions {
+	return DeviceOptions{
+		TransportMode:    dev.TransportMode,
+		HandshakeTimeout: dev.HandshakeTimeout,
+		Direct:           dev.Direct,
+		BackoffMin:       dev.BackoffMin,
+		BackoffMax:       dev.BackoffMax,
+	}
 }
 
 func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
-	dev, ok := n.cfg.Device()
-	if !ok {
-		return
+	n.mu.Lock()
+	opts := n.device
+	n.mu.Unlock()
+	dev := DeviceConfig{
+		TransportMode:    opts.TransportMode,
+		HandshakeTimeout: opts.HandshakeTimeout,
+		Direct:           opts.Direct,
 	}
-	d := applyDeviceDefaultDirect(*dev, n.cfg.Direct())
-	accept, err := acceptConfigFor(d, n.cfg.Peers())
+	accept, matched, err := acceptConfigFor(dev, n.currentPeers())
 	if err != nil {
 		return
 	}
@@ -171,12 +502,42 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 		return
 	}
 	defer sess.Close()
+
+	if name := matched.get(); name != "" {
+		if !n.trackInbound(name, sess) {
+			return
+		}
+		defer n.untrackInbound(sess)
+	}
+
 	sctx, scancel := context.WithCancel(hctx)
 	defer scancel()
 	go func() {
-		_ = relay.RunDirect(sctx, sess, false, d.Direct)
+		_ = relay.RunDirect(sctx, sess, false, opts.Direct)
 	}()
 	_ = n.gateway.ServeSession(sctx, sess)
+}
+
+func (n *Node) trackInbound(name string, sess *tunnel.Session) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return false
+	}
+	n.peersMu.RLock()
+	_, exists := n.peers[name]
+	n.peersMu.RUnlock()
+	if !exists {
+		return false
+	}
+	n.inbound[sess] = name
+	return true
+}
+
+func (n *Node) untrackInbound(sess *tunnel.Session) {
+	n.mu.Lock()
+	delete(n.inbound, sess)
+	n.mu.Unlock()
 }
 
 // Do sends req to <service>.<friend>.<domain> and returns the response.
@@ -193,19 +554,35 @@ func (n *Node) Fetch(ctx context.Context, rawURL string) (*http.Response, error)
 	return n.Do(req)
 }
 
-// Close stops the node and waits for the device server to exit.
+// Close stops the node and waits for all background goroutines to exit.
 func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
+		n.mu.Lock()
+		n.closed = true
+		managers := make([]*relay.Manager, 0, len(n.managers))
+		for _, mgr := range n.managers {
+			managers = append(managers, mgr)
+		}
+		n.managers = make(map[string]*relay.Manager)
+		for linkURL := range n.links {
+			n.stopLinkLocked(linkURL)
+		}
+		sessions := make([]*tunnel.Session, 0, len(n.inbound))
+		for sess := range n.inbound {
+			sessions = append(sessions, sess)
+		}
+		n.inbound = make(map[*tunnel.Session]string)
+		n.mu.Unlock()
+
 		n.cancel()
-		for _, m := range n.managers {
-			_ = m.Close()
+		for _, mgr := range managers {
+			_ = mgr.Close()
 		}
+		for _, sess := range sessions {
+			_ = sess.Close()
+		}
+		n.wg.Wait()
 		_ = n.gateway.Close()
-		if n.deviceErrCh != nil {
-			if err := <-n.deviceErrCh; err != nil && !errors.Is(err, context.Canceled) {
-				n.closeErr = err
-			}
-		}
 	})
-	return n.closeErr
+	return nil
 }
