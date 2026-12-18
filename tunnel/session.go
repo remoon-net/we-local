@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/yamux"
 	kcp "github.com/xtaci/kcp-go/v5"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 // Session is one established friend tunnel: Noise handshake, KCP, and (from

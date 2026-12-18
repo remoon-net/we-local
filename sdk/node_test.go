@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/gateway"
-	"remoon.net/well-net/relay"
+	"remoon.net/well-f2f/gateway"
+	"remoon.net/well-f2f/relay"
 )
 
 type testConfig struct {

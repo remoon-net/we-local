@@ -14,7 +14,7 @@ import (
 	"sync"
 	"syscall/js"
 
-	"remoon.net/well-net/sdk"
+	"remoon.net/well-f2f/sdk"
 )
 
 type nodeHandle struct {

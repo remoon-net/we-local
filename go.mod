@@ -1,4 +1,4 @@
-module remoon.net/well-net
+module remoon.net/well-f2f
 
 go 1.27.0
 

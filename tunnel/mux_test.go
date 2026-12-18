@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 func TestSessionStreamsMultiplexed(t *testing.T) {

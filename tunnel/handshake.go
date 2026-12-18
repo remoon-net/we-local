@@ -15,7 +15,7 @@ import (
 	"github.com/flynn/noise"
 	"golang.org/x/crypto/hkdf"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 const (

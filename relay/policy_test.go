@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/carrier"
+	"remoon.net/well-f2f/tunnel"
 )
 
 func newPolicySessionPair(t *testing.T) (*tunnel.Session, *tunnel.Session) {

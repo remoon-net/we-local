@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 func newSessionPair(t *testing.T) (*Session, *Session) {

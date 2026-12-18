@@ -25,9 +25,9 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/shynome/websocket"
 
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/relay"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/carrier"
+	"remoon.net/well-f2f/relay"
+	"remoon.net/well-f2f/tunnel"
 )
 
 type browserMockLinker struct {

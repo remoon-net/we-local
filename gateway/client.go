@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/tunnel"
 )
 
 // SessionSource provides a live tunnel session, waiting until one is ready.

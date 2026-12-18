@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"remoon.net/well-net/relay"
+	"remoon.net/well-f2f/relay"
 )
 
 // DefaultPeerIP is used when PeerConfig.IP is empty.

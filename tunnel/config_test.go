@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 func newSessionPairWithSessionConfig(t *testing.T, dialConfig, acceptConfig SessionConfig) (*Session, *Session) {

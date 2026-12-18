@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 func setupDirectSessionPair(t *testing.T) (*Session, *Session, *carrier.MemoryPair) {

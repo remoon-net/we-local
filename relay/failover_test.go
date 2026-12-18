@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/carrier"
+	"remoon.net/well-f2f/tunnel"
 )
 
 func echoDeviceHandler(hostID, visitorID tunnel.Identity) func(context.Context, carrier.Carrier) {

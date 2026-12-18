@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
+	"remoon.net/well-f2f/carrier"
 )
 
 func newPSKSessionPair(t *testing.T, p *carrier.MemoryPair, dialCfg DialConfig, acceptCfg AcceptConfig) (*Session, *Session) {

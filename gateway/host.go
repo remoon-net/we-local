@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/tunnel"
 )
 
 // hostConfig configures the inbound side of a gateway Node.

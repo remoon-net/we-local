@@ -10,9 +10,9 @@ import (
 	"syscall/js"
 	"time"
 
-	"remoon.net/well-net/relay"
-	"remoon.net/well-net/sdk"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/relay"
+	"remoon.net/well-f2f/sdk"
+	"remoon.net/well-f2f/tunnel"
 )
 
 type jsConfig struct {

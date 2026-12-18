@@ -9,8 +9,8 @@ import (
 
 	"github.com/shynome/websocket"
 
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/carrier"
+	"remoon.net/well-f2f/tunnel"
 )
 
 // WhipSubprotocol is the WebSocket subprotocol requested for the friend whip

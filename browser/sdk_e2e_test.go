@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-net/carrier"
-	"remoon.net/well-net/gateway"
-	"remoon.net/well-net/relay"
-	"remoon.net/well-net/tunnel"
+	"remoon.net/well-f2f/carrier"
+	"remoon.net/well-f2f/gateway"
+	"remoon.net/well-f2f/relay"
+	"remoon.net/well-f2f/tunnel"
 )
 
 func buildSDKWasm(t *testing.T) (dir string) {
