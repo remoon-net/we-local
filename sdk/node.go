@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,9 @@ type Node struct {
 
 	peersMu sync.RWMutex
 	peers   map[string]PeerConfig
+
+	onPairedMu sync.RWMutex
+	onPaired   func(name string, peerPublic []byte)
 
 	mu       sync.Mutex
 	closed   bool
@@ -125,6 +129,21 @@ func validatePeers(peers []PeerConfig) error {
 		seen[peer.Name] = struct{}{}
 	}
 	return nil
+}
+
+// SetOnPaired installs a callback invoked after a pairing-mode peer completes
+// its first inbound handshake. The callback receives the peer name and the
+// peer static key that was just written back to the peer config.
+func (n *Node) SetOnPaired(fn func(name string, peerPublic []byte)) {
+	n.onPairedMu.Lock()
+	n.onPaired = fn
+	n.onPairedMu.Unlock()
+}
+
+func (n *Node) onPairedFunc() func(name string, peerPublic []byte) {
+	n.onPairedMu.RLock()
+	defer n.onPairedMu.RUnlock()
+	return n.onPaired
 }
 
 func (n *Node) peerConfig(name string) (PeerConfig, bool) {
@@ -518,13 +537,25 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	defer sess.Close()
 
 	remoteIP := ""
-	if name := matched.get(); name != "" {
+	if name, peerStatic := matched.get(); name != "" {
 		if !n.trackInbound(name, sess) {
 			return
 		}
 		defer n.untrackInbound(sess)
 		if peer, ok := n.peerConfig(name); ok {
 			remoteIP = peer.IP
+			if peer.Pairing && len(peerStatic) > 0 && !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
+				peer.Dial.PeerPublic = append([]byte(nil), peerStatic...)
+				n.peersMu.Lock()
+				if current, exists := n.peers[name]; exists {
+					current.Dial.PeerPublic = append([]byte(nil), peerStatic...)
+					n.peers[name] = current
+				}
+				n.peersMu.Unlock()
+				if fn := n.onPairedFunc(); fn != nil {
+					fn(name, append([]byte(nil), peerStatic...))
+				}
+			}
 		}
 	}
 

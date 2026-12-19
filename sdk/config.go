@@ -16,9 +16,13 @@ const DefaultPeerIP = "127.0.0.2"
 // PeerConfig configures one friend relationship. TransportMode overrides the
 // device transport mode when non-zero. IP is the source address exposed to
 // inbound HTTP handlers for requests from this peer (default DefaultPeerIP).
+// Pairing enables first-pairing inbound handshakes: PeerPublic may be empty and
+// PairingCode is required; after a successful handshake the peer's static key
+// is written back to PeerPublic and OnPaired is notified.
 type PeerConfig struct {
-	Name string
-	IP   string
+	Name    string
+	IP      string
+	Pairing bool
 	relay.ManagerConfig
 	TransportMode uint8
 }
@@ -29,6 +33,9 @@ func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
 	}
 	if net.ParseIP(peer.IP) == nil {
 		return PeerConfig{}, fmt.Errorf("wellnet: peer %q invalid ip %q", peer.Name, peer.IP)
+	}
+	if peer.Pairing && peer.Dial.PairingCode == "" {
+		return PeerConfig{}, fmt.Errorf("wellnet: pairing peer %q requires pairing code", peer.Name)
 	}
 	return peer, nil
 }

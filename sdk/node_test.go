@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"remoon.net/well-f2f/carrier"
 	"remoon.net/well-f2f/gateway"
 	"remoon.net/well-f2f/relay"
+	"remoon.net/well-f2f/tunnel"
 )
 
 type testConfig struct {
@@ -229,5 +232,162 @@ func TestNodeImperativeDeviceOperations(t *testing.T) {
 	}
 	if _, ok := node.serviceHandlers()["api"]; !ok {
 		t.Fatal("service api not found after SetServices")
+	}
+}
+
+func TestAcceptConfigPairingMode(t *testing.T) {
+	hostID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate host identity: %v", err)
+	}
+	visitorID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate visitor identity: %v", err)
+	}
+	otherID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate other identity: %v", err)
+	}
+
+	accept, matched, err := acceptConfigFor(DeviceConfig{}, []PeerConfig{
+		{
+			Name:    "pairing",
+			Pairing: true,
+			ManagerConfig: relay.ManagerConfig{
+				Dial: tunnel.DialConfig{Identity: hostID, PairingCode: "secret"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("acceptConfigFor pairing: %v", err)
+	}
+	target, ok := accept.Resolve(tunnel.KeyTag(hostID.Public))
+	if !ok {
+		t.Fatal("pairing target not resolved")
+	}
+	if _, err := target.Verify(visitorID.Public, "wrong"); !errors.Is(err, tunnel.ErrPairing) {
+		t.Fatalf("wrong pairing code err = %v, want ErrPairing", err)
+	}
+	if name, _ := matched.get(); name != "" {
+		t.Fatalf("matched set after wrong code: %q", name)
+	}
+	psk, err := target.Verify(visitorID.Public, "secret")
+	if err != nil {
+		t.Fatalf("verify pairing: %v", err)
+	}
+	if len(psk) != 0 {
+		t.Fatalf("pairing verify returned psk %x, want nil", psk)
+	}
+	if name, static := matched.get(); name != "pairing" || !bytes.Equal(static, visitorID.Public) {
+		t.Fatalf("matched = %q/%x, want pairing/%x", name, static, visitorID.Public)
+	}
+
+	accept, matched, err = acceptConfigFor(DeviceConfig{}, []PeerConfig{
+		{
+			Name: "regular",
+			ManagerConfig: relay.ManagerConfig{
+				Dial: tunnel.DialConfig{Identity: hostID, PeerPublic: otherID.Public, PairingCode: "secret"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("acceptConfigFor regular: %v", err)
+	}
+	target, ok = accept.Resolve(tunnel.KeyTag(hostID.Public))
+	if !ok {
+		t.Fatal("regular target not resolved")
+	}
+	if _, err := target.Verify(visitorID.Public, "secret"); !errors.Is(err, tunnel.ErrPairing) {
+		t.Fatalf("regular pubkey mismatch err = %v, want ErrPairing", err)
+	}
+	if name, _ := matched.get(); name != "" {
+		t.Fatalf("regular matched after pubkey mismatch: %q", name)
+	}
+}
+
+func TestNodePairingModeInboundHandshake(t *testing.T) {
+	hostID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate host identity: %v", err)
+	}
+	visitorID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate visitor identity: %v", err)
+	}
+
+	node, err := NewNode(&testConfig{})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+
+	type paired struct {
+		name string
+		pub  []byte
+	}
+	pairedCh := make(chan paired, 1)
+	node.SetOnPaired(func(name string, peerPublic []byte) {
+		pairedCh <- paired{name: name, pub: append([]byte(nil), peerPublic...)}
+	})
+
+	if err := node.AddPeer(PeerConfig{Name: "bad", Pairing: true}); err == nil {
+		t.Fatal("AddPeer accepted pairing peer without pairing code")
+	}
+	if err := node.AddPeer(PeerConfig{
+		Name:    "alice",
+		Pairing: true,
+		ManagerConfig: relay.ManagerConfig{
+			Dial: tunnel.DialConfig{Identity: hostID, PairingCode: "secret"},
+		},
+	}); err != nil {
+		t.Fatalf("AddPeer pairing: %v", err)
+	}
+
+	p := carrier.NewMemoryPair(64)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		node.handleCarrier(ctx, p.B)
+		close(done)
+	}()
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer dialCancel()
+	sess, err := tunnel.Dial(dialCtx, p.A, tunnel.DialConfig{
+		Identity:         visitorID,
+		PeerPublic:       hostID.Public,
+		PairingCode:      "secret",
+		HandshakeTimeout: 2 * time.Second,
+		Session:          tunnel.SessionConfig{IdleTimeout: -1},
+	})
+	if err != nil {
+		t.Fatalf("tunnel.Dial: %v", err)
+	}
+
+	select {
+	case got := <-pairedCh:
+		if got.name != "alice" {
+			t.Fatalf("OnPaired name = %q, want alice", got.name)
+		}
+		if !bytes.Equal(got.pub, visitorID.Public) {
+			t.Fatalf("OnPaired pub = %x, want %x", got.pub, visitorID.Public)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnPaired was not called")
+	}
+	stored, ok := node.peerConfig("alice")
+	if !ok {
+		t.Fatal("pairing peer disappeared after handshake")
+	}
+	if !bytes.Equal(stored.Dial.PeerPublic, visitorID.Public) {
+		t.Fatalf("stored PeerPublic = %x, want %x", stored.Dial.PeerPublic, visitorID.Public)
+	}
+
+	_ = sess.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleCarrier did not exit after session close")
 	}
 }

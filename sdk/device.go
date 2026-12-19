@@ -10,20 +10,22 @@ import (
 )
 
 type matchedPeer struct {
-	mu   sync.Mutex
-	name string
+	mu         sync.Mutex
+	name       string
+	peerStatic []byte
 }
 
-func (m *matchedPeer) set(name string) {
+func (m *matchedPeer) set(name string, peerStatic []byte) {
 	m.mu.Lock()
 	m.name = name
+	m.peerStatic = append([]byte(nil), peerStatic...)
 	m.mu.Unlock()
 }
 
-func (m *matchedPeer) get() string {
+func (m *matchedPeer) get() (string, []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.name
+	return m.name, append([]byte(nil), m.peerStatic...)
 }
 
 func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig, *matchedPeer, error) {
@@ -66,15 +68,26 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 		groupPeers := g.peers
 		verify := func(peerStatic []byte, pairingCode string) ([]byte, error) {
 			for _, peer := range groupPeers {
+				if peer.Pairing {
+					if len(peer.Dial.PairingCode) == 0 ||
+						subtle.ConstantTimeCompare([]byte(peer.Dial.PairingCode), []byte(pairingCode)) != 1 {
+						continue
+					}
+					matched.set(peer.Name, peerStatic)
+					if len(peer.Dial.PSK) > 0 {
+						return append([]byte(nil), peer.Dial.PSK...), nil
+					}
+					return nil, nil
+				}
 				if !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
 					continue
 				}
 				if len(peer.Dial.PSK) > 0 {
-					matched.set(peer.Name)
+					matched.set(peer.Name, peerStatic)
 					return append([]byte(nil), peer.Dial.PSK...), nil
 				}
 				if len(peer.Dial.PairingCode) > 0 && subtle.ConstantTimeCompare([]byte(peer.Dial.PairingCode), []byte(pairingCode)) == 1 {
-					matched.set(peer.Name)
+					matched.set(peer.Name, peerStatic)
 					return nil, nil
 				}
 				return nil, tunnel.ErrPairing
