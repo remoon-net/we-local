@@ -18,9 +18,16 @@ import (
 
 type testConfig struct {
 	mu     sync.Mutex
+	domain string
 	direct relay.DirectConfig
 	peers  []PeerConfig
 	device *DeviceConfig
+}
+
+func (c *testConfig) Domain() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.domain
 }
 
 func (c *testConfig) Direct() relay.DirectConfig {
@@ -85,6 +92,30 @@ func TestNewNodeFromConfig(t *testing.T) {
 	}
 	if err := empty.Close(); err != nil {
 		t.Fatalf("Close empty node: %v", err)
+	}
+}
+
+func TestNewNodeCustomDomain(t *testing.T) {
+	node, err := NewNode(&testConfig{domain: "we.localhost"})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+
+	req, err := http.NewRequest(http.MethodGet, "http://echo.alice.we.localhost/", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if _, err := node.Do(req); !errors.Is(err, gateway.ErrUnknownFriend) {
+		t.Fatalf("custom domain err = %v, want ErrUnknownFriend", err)
+	}
+
+	legacyReq, err := http.NewRequest(http.MethodGet, "http://echo.alice.well.localhost/", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if _, err := node.Do(legacyReq); !errors.Is(err, gateway.ErrInvalidHost) {
+		t.Fatalf("legacy domain err = %v, want ErrInvalidHost", err)
 	}
 }
 

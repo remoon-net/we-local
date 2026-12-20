@@ -21,6 +21,7 @@ type jsConfig struct {
 	device *sdk.DeviceConfig
 }
 
+func (c *jsConfig) Domain() string                    { return "" }
 func (c *jsConfig) Direct() relay.DirectConfig        { return c.direct }
 func (c *jsConfig) Peers() []sdk.PeerConfig           { return c.peers }
 func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.device != nil }

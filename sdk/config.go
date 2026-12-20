@@ -63,6 +63,8 @@ type DeviceOptions struct {
 // later changes are made imperatively through Node methods (AddPeer /
 // UpdatePeer / RemovePeer, link/service methods, SetDeviceOptions).
 type Config interface {
+	// Domain is the logical host suffix; empty means gateway.DefaultDomain.
+	Domain() string
 	Direct() relay.DirectConfig
 	Peers() []PeerConfig
 	Device() (*DeviceConfig, bool)
