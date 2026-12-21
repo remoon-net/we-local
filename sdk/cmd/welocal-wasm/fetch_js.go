@@ -91,7 +91,7 @@ func (h *nodeHandle) close(this js.Value, args []js.Value) any {
 
 func buildHTTPRequest(ctx context.Context, args []js.Value) (*http.Request, error) {
 	if len(args) == 0 || args[0].IsUndefined() || args[0].IsNull() {
-		return nil, errors.New("wellnet: fetch requires a URL")
+		return nil, errors.New("welocal: fetch requires a URL")
 	}
 	rawURL, err := jsURLString(args[0])
 	if err != nil {
@@ -106,11 +106,11 @@ func buildHTTPRequest(ctx context.Context, args []js.Value) (*http.Request, erro
 	var body []byte
 	if !init.IsUndefined() && !init.IsNull() {
 		if init.Type() != js.TypeObject {
-			return nil, errors.New("wellnet: fetch init must be an object")
+			return nil, errors.New("welocal: fetch init must be an object")
 		}
 		if m := init.Get("method"); !m.IsUndefined() && !m.IsNull() {
 			if m.Type() != js.TypeString {
-				return nil, errors.New("wellnet: fetch method must be a string")
+				return nil, errors.New("welocal: fetch method must be a string")
 			}
 			method = strings.ToUpper(m.String())
 		}
@@ -129,7 +129,7 @@ func buildHTTPRequest(ctx context.Context, args []js.Value) (*http.Request, erro
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("wellnet: invalid URL %q: %w", rawURL, err)
+		return nil, fmt.Errorf("welocal: invalid URL %q: %w", rawURL, err)
 	}
 	for k, values := range header {
 		for _, v := range values {
@@ -154,7 +154,7 @@ func jsURLString(v js.Value) (string, error) {
 			return v.Call("toString").String(), nil
 		}
 	}
-	return "", errors.New("wellnet: fetch URL must be a string or URL")
+	return "", errors.New("welocal: fetch URL must be a string or URL")
 }
 
 func jsHeaders(v js.Value) (http.Header, error) {
@@ -197,7 +197,7 @@ func jsBytes(v js.Value) ([]byte, error) {
 			return []byte(v.Call("toString").String()), nil
 		}
 	}
-	return nil, errors.New("wellnet: fetch body must be a string, Uint8Array, or ArrayBuffer")
+	return nil, errors.New("welocal: fetch body must be a string, Uint8Array, or ArrayBuffer")
 }
 
 func copyJSBytes(v js.Value) []byte {
@@ -210,7 +210,7 @@ func copyJSBytes(v js.Value) []byte {
 func jsResponse(resp *http.Response) (js.Value, error) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return js.Undefined(), fmt.Errorf("wellnet: read response body: %w", err)
+		return js.Undefined(), fmt.Errorf("welocal: read response body: %w", err)
 	}
 	headers := js.Global().Get("Headers").New()
 	for k, values := range resp.Header {

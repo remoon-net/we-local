@@ -1,7 +1,7 @@
 // Self-initializing ESM facade over the we-local wasm SDK.
-// Loads ./wellnet.wasm and ./wasm_exec.js next to this file by default; see sdk/js/README.md.
+// Loads ./welocal.wasm and ./wasm_exec.js next to this file by default; see sdk/js/README.md.
 
-const DEFAULT_WASM_URL = new URL("./wellnet.wasm", import.meta.url);
+const DEFAULT_WASM_URL = new URL("./welocal.wasm", import.meta.url);
 const DEFAULT_WASM_EXEC_URL = new URL("./wasm_exec.js", import.meta.url);
 
 let runtimePromise;
@@ -44,7 +44,7 @@ async function readFileBytes(url) {
       fs.readFile(url, (err, data) => (err ? reject(err) : resolve(data)));
     });
   }
-  throw new Error(`well-net: cannot read ${url}: fs is not available`);
+  throw new Error(`we-local: cannot read ${url}: fs is not available`);
 }
 
 async function ensureRuntime(wasmExecUrl) {
@@ -56,7 +56,7 @@ async function ensureRuntime(wasmExecUrl) {
       }
       const Go = globalThis.Go;
       if (typeof Go !== "function") {
-        throw new Error(`well-net: ${wasmExecUrl} did not define Go`);
+        throw new Error(`we-local: ${wasmExecUrl} did not define Go`);
       }
       return Go;
     })().catch((err) => {
@@ -73,7 +73,7 @@ async function compileWasm(url) {
   }
   const resp = await fetch(url);
   if (!resp.ok) {
-    throw new Error(`well-net: failed to load ${url}: ${resp.status} ${resp.statusText}`);
+    throw new Error(`we-local: failed to load ${url}: ${resp.status} ${resp.statusText}`);
   }
   if (typeof WebAssembly.compileStreaming === "function") {
     try {
@@ -108,11 +108,11 @@ export async function create(config, wasmUrl, wasmExecUrl) {
   };
   const instance = await WebAssembly.instantiate(module, go.importObject);
   const init = { config, result: null };
-  globalThis.__wellnetInit = init;
+  globalThis.__welocalInit = init;
   try {
     go.run(instance);
   } finally {
-    globalThis.__wellnetInit = undefined;
+    globalThis.__welocalInit = undefined;
   }
   const exited = go._exitPromise;
   if (exited && typeof exited.then === "function") {
@@ -122,7 +122,7 @@ export async function create(config, wasmUrl, wasmExecUrl) {
     });
   }
   if (!init.result) {
-    throw new Error("well-net: wasm did not initialize");
+    throw new Error("we-local: wasm did not initialize");
   }
   return await init.result;
 }

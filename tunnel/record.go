@@ -52,11 +52,11 @@ type recordCipher struct {
 }
 
 func newRecordCipher(binding []byte, initiator bool) (*recordCipher, error) {
-	i2r, err := deriveKey(binding, "well-net3 record initiator-to-responder v1")
+	i2r, err := deriveKey(binding, "we-local record initiator-to-responder v1")
 	if err != nil {
 		return nil, err
 	}
-	r2i, err := deriveKey(binding, "well-net3 record responder-to-initiator v1")
+	r2i, err := deriveKey(binding, "we-local record responder-to-initiator v1")
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func deriveKey(secret []byte, info string) ([]byte, error) {
 
 func deriveConv(binding []byte) (uint32, error) {
 	var b [4]byte
-	if _, err := io.ReadFull(hkdf.New(sha256.New, binding, nil, []byte("well-net3 kcp conv v1")), b[:]); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, binding, nil, []byte("we-local kcp conv v1")), b[:]); err != nil {
 		return 0, err
 	}
 	conv := binary.BigEndian.Uint32(b[:])

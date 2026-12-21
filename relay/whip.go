@@ -15,7 +15,7 @@ import (
 
 // WhipSubprotocol is the WebSocket subprotocol requested for the friend whip
 // connection.
-const WhipSubprotocol = "wellnet-v1"
+const WhipSubprotocol = "welocal-v1"
 
 // StatusError reports a non-101 HTTP response from the linker.
 type StatusError struct {

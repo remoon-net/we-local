@@ -8,7 +8,7 @@ import (
 )
 
 func main() {
-	init := js.Global().Get("__wellnetInit")
+	init := js.Global().Get("__welocalInit")
 	ready, resolve, reject := newPromise()
 	init.Set("result", ready)
 

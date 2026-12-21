@@ -52,10 +52,10 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 			continue
 		}
 		if mode != g.transportMode {
-			return tunnel.AcceptConfig{}, nil, fmt.Errorf("wellnet: peers sharing an identity must use the same transportMode")
+			return tunnel.AcceptConfig{}, nil, fmt.Errorf("welocal: peers sharing an identity must use the same transportMode")
 		}
 		if !bytes.Equal(g.identity.Private, peer.Dial.Identity.Private) {
-			return tunnel.AcceptConfig{}, nil, fmt.Errorf("wellnet: peers sharing an identity public key have different private keys")
+			return tunnel.AcceptConfig{}, nil, fmt.Errorf("welocal: peers sharing an identity public key have different private keys")
 		}
 		g.peers = append(g.peers, peer)
 	}

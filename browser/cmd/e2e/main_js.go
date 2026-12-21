@@ -63,7 +63,7 @@ func parseConfig() (pageConfig, error) {
 }
 
 func setPhase(phase string) {
-	js.Global().Set("__wellnetPhase", js.ValueOf(phase))
+	js.Global().Set("__welocalPhase", js.ValueOf(phase))
 }
 
 func setResult(result map[string]any) {
@@ -71,7 +71,7 @@ func setResult(result map[string]any) {
 	if err != nil {
 		raw = []byte(`{"ok":false,"error":"marshal result failed"}`)
 	}
-	js.Global().Set("__wellnetResult", js.ValueOf(string(raw)))
+	js.Global().Set("__welocalResult", js.ValueOf(string(raw)))
 }
 
 func main() {

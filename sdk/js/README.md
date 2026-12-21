@@ -12,15 +12,15 @@ WebRTC 直连、WS 中继、Noise、KCP、yamux 等协议都复用 Go 核心；J
 ## 构建
 
 ```sh
-GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm
+GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 ```
 
-`sdk/js/` 下需要同时有 `index.js`、`wellnet.wasm`、`wasm_exec.js`；产物不提交。
+`sdk/js/` 下需要同时有 `index.js`、`welocal.wasm`、`wasm_exec.js`；产物不提交。
 
 ## 加载
 
-`sdk/js/index.js` 自动加载同目录的 `wellnet.wasm` 和 `wasm_exec.js`（与 `well-jsnet` 类似：配置传给 Go，由 Go `main` 解析并返回 `result` Promise）：
+`sdk/js/index.js` 自动加载同目录的 `welocal.wasm` 和 `wasm_exec.js`（与 `well-jsnet` 类似：配置传给 Go，由 Go `main` 解析并返回 `result` Promise）：
 
 ```js
 // 作为 npm 包使用（`npm i @remoon.net/we-local`，或别名 `npm i we-local`）：

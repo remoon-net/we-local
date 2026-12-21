@@ -29,12 +29,12 @@ func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.devic
 
 func parseConfig(cfg js.Value) (*jsConfig, error) {
 	if cfg.IsUndefined() || cfg.IsNull() || cfg.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: create config object is required")
+		return nil, errors.New("welocal: create config object is required")
 	}
 	domain := ""
 	if dv := cfg.Get("domain"); !dv.IsUndefined() && !dv.IsNull() {
 		if dv.Type() != js.TypeString {
-			return nil, errors.New("wellnet: domain must be a string")
+			return nil, errors.New("welocal: domain must be a string")
 		}
 		domain = dv.String()
 	}
@@ -62,7 +62,7 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 			}
 		}
 		if !hasOutbound {
-			return nil, errors.New("wellnet: create requires device or at least one peer with whipURLs")
+			return nil, errors.New("welocal: create requires device or at least one peer with whipURLs")
 		}
 	}
 	return &jsConfig{domain: domain, direct: defaultDirect, peers: peers, device: device}, nil
@@ -73,18 +73,18 @@ func decodeHex(v js.Value, field string) ([]byte, error) {
 		return nil, nil
 	}
 	if v.Type() != js.TypeString {
-		return nil, fmt.Errorf("wellnet: %s must be a hex string", field)
+		return nil, fmt.Errorf("welocal: %s must be a hex string", field)
 	}
 	b, err := hex.DecodeString(v.String())
 	if err != nil {
-		return nil, fmt.Errorf("wellnet: %s: %w", field, err)
+		return nil, fmt.Errorf("welocal: %s: %w", field, err)
 	}
 	return b, nil
 }
 
 func parseIdentity(v js.Value) (tunnel.Identity, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return tunnel.Identity{}, errors.New("wellnet: identity object with private/public hex is required")
+		return tunnel.Identity{}, errors.New("welocal: identity object with private/public hex is required")
 	}
 	priv, err := decodeHex(v.Get("private"), "identity.private")
 	if err != nil {
@@ -95,7 +95,7 @@ func parseIdentity(v js.Value) (tunnel.Identity, error) {
 		return tunnel.Identity{}, err
 	}
 	if len(priv) == 0 || len(pub) == 0 {
-		return tunnel.Identity{}, errors.New("wellnet: identity.private and identity.public are required")
+		return tunnel.Identity{}, errors.New("welocal: identity.private and identity.public are required")
 	}
 	return tunnel.Identity{Private: priv, Public: pub}, nil
 }
@@ -105,7 +105,7 @@ func parseDurationMillis(v js.Value, field string, def time.Duration) (time.Dura
 		return def, nil
 	}
 	if v.Type() != js.TypeNumber {
-		return 0, fmt.Errorf("wellnet: %s must be a number of milliseconds", field)
+		return 0, fmt.Errorf("welocal: %s must be a number of milliseconds", field)
 	}
 	return time.Duration(v.Float() * float64(time.Millisecond)), nil
 }
@@ -118,13 +118,13 @@ func parseStringList(v js.Value, plural string) ([]string, error) {
 		return []string{v.String()}, nil
 	}
 	if !js.Global().Get("Array").Call("isArray", v).Bool() {
-		return nil, fmt.Errorf("wellnet: %s must be an array of strings", plural)
+		return nil, fmt.Errorf("welocal: %s must be an array of strings", plural)
 	}
 	out := make([]string, 0, v.Length())
 	for i := 0; i < v.Length(); i++ {
 		item := v.Index(i)
 		if item.Type() != js.TypeString {
-			return nil, fmt.Errorf("wellnet: %s[%d] must be a string", plural, i)
+			return nil, fmt.Errorf("welocal: %s[%d] must be a string", plural, i)
 		}
 		out = append(out, item.String())
 	}
@@ -147,7 +147,7 @@ func fieldStringList(obj js.Value, plural, singular string) ([]string, error) {
 		return nil, nil
 	}
 	if sv.Type() != js.TypeString {
-		return nil, fmt.Errorf("wellnet: %s must be a string", singular)
+		return nil, fmt.Errorf("welocal: %s must be a string", singular)
 	}
 	if sv.String() == "" {
 		return nil, nil
@@ -164,11 +164,11 @@ func parseDirectConfig(v js.Value) (relay.DirectConfig, error) {
 	var cfg relay.DirectConfig
 	if !v.IsUndefined() && !v.IsNull() {
 		if v.Type() != js.TypeObject {
-			return cfg, errors.New("wellnet: direct must be an object")
+			return cfg, errors.New("welocal: direct must be an object")
 		}
 		if p := v.Get("policy"); !p.IsUndefined() && !p.IsNull() {
 			if p.Type() != js.TypeString {
-				return cfg, errors.New("wellnet: direct.policy must be a string")
+				return cfg, errors.New("welocal: direct.policy must be a string")
 			}
 			cfg.Policy = relay.Policy(p.String())
 		}
@@ -184,7 +184,7 @@ func parseDirectConfig(v js.Value) (relay.DirectConfig, error) {
 		}
 		if include := v.Get("includeLoopback"); !include.IsUndefined() && !include.IsNull() {
 			if include.Type() != js.TypeBoolean {
-				return cfg, errors.New("wellnet: direct.includeLoopback must be a boolean")
+				return cfg, errors.New("welocal: direct.includeLoopback must be a boolean")
 			}
 			cfg.IncludeLoopback = include.Bool()
 		}
@@ -210,7 +210,7 @@ func parseTransportMode(v js.Value) (uint8, error) {
 	case js.TypeNumber:
 		mode := uint8(v.Int())
 		if mode == 0 {
-			return 0, errors.New("wellnet: transportMode must be non-zero")
+			return 0, errors.New("welocal: transportMode must be non-zero")
 		}
 		return mode, nil
 	case js.TypeString:
@@ -223,7 +223,7 @@ func parseTransportMode(v js.Value) (uint8, error) {
 			return tunnel.TransportRelay | tunnel.TransportDirect, nil
 		}
 	}
-	return 0, fmt.Errorf("wellnet: invalid transportMode %v", v)
+	return 0, fmt.Errorf("welocal: invalid transportMode %v", v)
 }
 
 func parseBackoff(obj js.Value, field string, def time.Duration) (time.Duration, error) {
@@ -232,11 +232,11 @@ func parseBackoff(obj js.Value, field string, def time.Duration) (time.Duration,
 
 func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: peers object is required")
+		return nil, errors.New("welocal: peers object is required")
 	}
 	names := js.Global().Get("Object").Call("keys", v)
 	if names.Length() == 0 {
-		return nil, errors.New("wellnet: peers object is empty")
+		return nil, errors.New("welocal: peers object is empty")
 	}
 	peers := make([]sdk.PeerConfig, 0, names.Length())
 	for i := 0; i < names.Length(); i++ {
@@ -252,40 +252,40 @@ func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig,
 
 func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q config must be an object", name)
+		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q config must be an object", name)
 	}
 	identity, err := parseIdentity(v.Get("identity"))
 	if err != nil {
-		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
+		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q: %w", name, err)
 	}
 	peerPublic, err := decodeHex(v.Get("peerPublic"), "peers."+name+".peerPublic")
 	if err != nil {
 		return sdk.PeerConfig{}, err
 	}
 	if len(peerPublic) == 0 {
-		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q requires peerPublic", name)
+		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q requires peerPublic", name)
 	}
 	psk, err := decodeHex(v.Get("psk"), "peers."+name+".psk")
 	if err != nil {
 		return sdk.PeerConfig{}, err
 	}
 	if len(psk) > 0 && len(psk) != tunnel.PSKSize {
-		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q psk must be %d bytes", name, tunnel.PSKSize)
+		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q psk must be %d bytes", name, tunnel.PSKSize)
 	}
 	pairingCode := ""
 	if pc := v.Get("pairingCode"); !pc.IsUndefined() && !pc.IsNull() {
 		if pc.Type() != js.TypeString {
-			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q pairingCode must be a string", name)
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q pairingCode must be a string", name)
 		}
 		pairingCode = pc.String()
 	}
 	if len(psk) == 0 && pairingCode == "" {
-		return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q requires psk or pairingCode", name)
+		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q requires psk or pairingCode", name)
 	}
 	ip := ""
 	if iv := v.Get("ip"); !iv.IsUndefined() && !iv.IsNull() {
 		if iv.Type() != js.TypeString {
-			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q ip must be a string", name)
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q ip must be a string", name)
 		}
 		ip = iv.String()
 	}
@@ -293,7 +293,7 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 	if tm := v.Get("transportMode"); !tm.IsUndefined() && !tm.IsNull() {
 		transportMode, err = parseTransportMode(tm)
 		if err != nil {
-			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q: %w", name, err)
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q: %w", name, err)
 		}
 	}
 	whipURLs, err := fieldStringList(v, "whipURLs", "whipURL")
@@ -314,7 +314,7 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 	offerer := true
 	if of := v.Get("offerer"); !of.IsUndefined() && !of.IsNull() {
 		if of.Type() != js.TypeBoolean {
-			return sdk.PeerConfig{}, fmt.Errorf("wellnet: peer %q offerer must be a boolean", name)
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q offerer must be a boolean", name)
 		}
 		offerer = of.Bool()
 	}
@@ -349,14 +349,14 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 
 func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.DeviceConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: device config object is required")
+		return nil, errors.New("welocal: device config object is required")
 	}
 	linkURLs, err := fieldStringList(v, "linkURLs", "linkURL")
 	if err != nil {
 		return nil, err
 	}
 	if len(linkURLs) == 0 {
-		return nil, errors.New("wellnet: device.linkURLs is required")
+		return nil, errors.New("welocal: device.linkURLs is required")
 	}
 	services, err := parseServices(v.Get("services"))
 	if err != nil {
@@ -400,11 +400,11 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.Devic
 
 func parseServices(v js.Value) (map[string]http.Handler, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
-		return nil, errors.New("wellnet: services object is required")
+		return nil, errors.New("welocal: services object is required")
 	}
 	names := js.Global().Get("Object").Call("keys", v)
 	if names.Length() == 0 {
-		return nil, errors.New("wellnet: services object is empty")
+		return nil, errors.New("welocal: services object is empty")
 	}
 	services := make(map[string]http.Handler, names.Length())
 	for i := 0; i < names.Length(); i++ {
@@ -414,13 +414,13 @@ func parseServices(v js.Value) (map[string]http.Handler, error) {
 		case js.TypeString:
 			h, err := newJSUpstreamHandler(svc.String())
 			if err != nil {
-				return nil, fmt.Errorf("wellnet: service %q: %w", name, err)
+				return nil, fmt.Errorf("welocal: service %q: %w", name, err)
 			}
 			services[name] = h
 		case js.TypeFunction:
 			services[name] = newJSHandler(svc)
 		default:
-			return nil, fmt.Errorf("wellnet: service %q must be a handler function or upstream URL string", name)
+			return nil, fmt.Errorf("welocal: service %q must be a handler function or upstream URL string", name)
 		}
 	}
 	return services, nil

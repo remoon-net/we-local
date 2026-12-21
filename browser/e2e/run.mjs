@@ -35,7 +35,7 @@ const watchdog = setTimeout(async () => {
   let phase = '';
   try {
     phase = await Promise.race([
-      page.evaluate(() => window.__wellnetPhase || ''),
+      page.evaluate(() => window.__welocalPhase || ''),
       new Promise((_, rej) => setTimeout(() => rej(new Error('eval timeout')), 1000)),
     ]);
   } catch (_) {}
@@ -61,17 +61,17 @@ try {
   page.on('crash', () => logs.push('[crash] page crashed'));
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForFunction(() => typeof window.__wellnetResult === 'string', null, { timeout: 45000 });
+  await page.waitForFunction(() => typeof window.__welocalResult === 'string', null, { timeout: 45000 });
 
-  const resultJSON = await page.evaluate(() => window.__wellnetResult);
-  const phase = await page.evaluate(() => window.__wellnetPhase || '');
+  const resultJSON = await page.evaluate(() => window.__welocalResult);
+  const phase = await page.evaluate(() => window.__welocalPhase || '');
   const result = JSON.parse(resultJSON);
   console.log('__RESULT__' + JSON.stringify({ result, phase, logs }));
   process.exitCode = result.ok ? 0 : 1;
 } catch (err) {
   let phase = '';
   try {
-    phase = await page.evaluate(() => window.__wellnetPhase || '');
+    phase = await page.evaluate(() => window.__welocalPhase || '');
   } catch (_) {}
   console.log('__RESULT__' + JSON.stringify({
     result: { ok: false, error: String((err && err.stack) || err) },

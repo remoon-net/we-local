@@ -19,7 +19,7 @@ type linkWorker struct {
 	cancel context.CancelFunc
 }
 
-// Node is a running well-net node built from a Config. NewNode consumes Config
+// Node is a running we-local node built from a Config. NewNode consumes Config
 // once to build the initial state; later changes are made imperatively through
 // AddPeer / UpdatePeer / RemovePeer, link and service methods, and
 // SetDeviceOptions. Call Close to stop all background work.
@@ -50,7 +50,7 @@ type Node struct {
 // NewNode validates cfg and starts the node.
 func NewNode(cfg Config) (*Node, error) {
 	if cfg == nil {
-		return nil, errors.New("wellnet: config is required")
+		return nil, errors.New("welocal: config is required")
 	}
 	peerList := cfg.Peers()
 	if err := validatePeers(peerList); err != nil {
@@ -121,10 +121,10 @@ func validatePeers(peers []PeerConfig) error {
 	seen := make(map[string]struct{}, len(peers))
 	for _, peer := range peers {
 		if peer.Name == "" {
-			return errors.New("wellnet: empty peer name")
+			return errors.New("welocal: empty peer name")
 		}
 		if _, ok := seen[peer.Name]; ok {
-			return fmt.Errorf("wellnet: duplicate peer %q", peer.Name)
+			return fmt.Errorf("welocal: duplicate peer %q", peer.Name)
 		}
 		seen[peer.Name] = struct{}{}
 	}
@@ -190,10 +190,10 @@ func (n *Node) startManagerLocked(name string) {
 	mgr, err := relay.NewManagerWithConfig(func() (relay.ManagerConfig, error) {
 		peer, ok := n.peerConfig(name)
 		if !ok {
-			return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q not found", name)
+			return relay.ManagerConfig{}, fmt.Errorf("welocal: peer %q not found", name)
 		}
 		if len(peer.WhipURLs) == 0 {
-			return relay.ManagerConfig{}, fmt.Errorf("wellnet: peer %q requires whipURLs", name)
+			return relay.ManagerConfig{}, fmt.Errorf("welocal: peer %q requires whipURLs", name)
 		}
 		return peer.ManagerConfig, nil
 	})
@@ -212,7 +212,7 @@ func (n *Node) startManagerLocked(name string) {
 // Manager; all peers are used for inbound handshake verification.
 func (n *Node) AddPeer(peer PeerConfig) error {
 	if peer.Name == "" {
-		return errors.New("wellnet: empty peer name")
+		return errors.New("welocal: empty peer name")
 	}
 	normalized, err := normalizePeerConfig(peer)
 	if err != nil {
@@ -222,12 +222,12 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.peersMu.Lock()
 	if _, ok := n.peers[peer.Name]; ok {
 		n.peersMu.Unlock()
-		return fmt.Errorf("wellnet: peer %q already exists", peer.Name)
+		return fmt.Errorf("welocal: peer %q already exists", peer.Name)
 	}
 	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
 	n.peers[peer.Name] = peer
@@ -243,7 +243,7 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 // outbound Manager immediately.
 func (n *Node) UpdatePeer(peer PeerConfig) error {
 	if peer.Name == "" {
-		return errors.New("wellnet: empty peer name")
+		return errors.New("welocal: empty peer name")
 	}
 	normalized, err := normalizePeerConfig(peer)
 	if err != nil {
@@ -253,12 +253,12 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.peersMu.Lock()
 	if _, ok := n.peers[peer.Name]; !ok {
 		n.peersMu.Unlock()
-		return fmt.Errorf("wellnet: peer %q not found", peer.Name)
+		return fmt.Errorf("welocal: peer %q not found", peer.Name)
 	}
 	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
 	n.peers[peer.Name] = peer
@@ -280,7 +280,7 @@ func (n *Node) RemovePeer(name string) error {
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.peersMu.Lock()
 	delete(n.peers, name)
@@ -356,7 +356,7 @@ func (n *Node) SetDeviceOptions(opts DeviceOptions) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.device = opts
 	return nil
@@ -365,15 +365,15 @@ func (n *Node) SetDeviceOptions(opts DeviceOptions) error {
 // AddLinkURL starts a device link connection to linkURL.
 func (n *Node) AddLinkURL(linkURL string) error {
 	if linkURL == "" {
-		return errors.New("wellnet: empty link url")
+		return errors.New("welocal: empty link url")
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	if n.links[linkURL] != nil {
-		return fmt.Errorf("wellnet: link url already exists")
+		return fmt.Errorf("welocal: link url already exists")
 	}
 	n.startLinkLocked(linkURL)
 	return nil
@@ -384,7 +384,7 @@ func (n *Node) RemoveLinkURL(linkURL string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.stopLinkLocked(linkURL)
 	return nil
@@ -395,14 +395,14 @@ func (n *Node) SetLinkURLs(urls []string) error {
 	desired := make(map[string]struct{}, len(urls))
 	for _, u := range urls {
 		if u == "" {
-			return errors.New("wellnet: empty link url")
+			return errors.New("welocal: empty link url")
 		}
 		desired[u] = struct{}{}
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	for linkURL := range n.links {
 		if _, ok := desired[linkURL]; !ok {
@@ -423,7 +423,7 @@ func normalizeServices(services map[string]http.Handler) (map[string]http.Handle
 			return nil, err
 		}
 		if _, exists := normalized[key]; exists {
-			return nil, fmt.Errorf("wellnet: duplicate service %q", key)
+			return nil, fmt.Errorf("welocal: duplicate service %q", key)
 		}
 		normalized[key] = handler
 	}
@@ -433,10 +433,10 @@ func normalizeServices(services map[string]http.Handler) (map[string]http.Handle
 func validateService(name string, handler http.Handler) (string, error) {
 	key := strings.ToLower(name)
 	if key == "" {
-		return "", errors.New("wellnet: empty service name")
+		return "", errors.New("welocal: empty service name")
 	}
 	if handler == nil {
-		return "", fmt.Errorf("wellnet: service %q has nil handler", key)
+		return "", fmt.Errorf("welocal: service %q has nil handler", key)
 	}
 	return key, nil
 }
@@ -451,7 +451,7 @@ func (n *Node) SetServices(services map[string]http.Handler) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	n.services = normalized
 	return nil
@@ -466,10 +466,10 @@ func (n *Node) AddService(name string, handler http.Handler) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	if _, exists := n.services[key]; exists {
-		return fmt.Errorf("wellnet: service %q already exists", key)
+		return fmt.Errorf("welocal: service %q already exists", key)
 	}
 	n.services[key] = handler
 	return nil
@@ -481,7 +481,7 @@ func (n *Node) RemoveService(name string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return errors.New("wellnet: node is closed")
+		return errors.New("welocal: node is closed")
 	}
 	delete(n.services, key)
 	return nil

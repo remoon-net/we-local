@@ -22,7 +22,7 @@ func newJSHandler(fn js.Value) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		res, err := invokeJSHandler(fn, r)
 		if err != nil {
-			http.Error(w, "wellnet: js handler: "+err.Error(), http.StatusBadGateway)
+			http.Error(w, "welocal: js handler: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 		writeHandlerResult(w, res)
@@ -41,12 +41,12 @@ func newJSUpstreamHandler(target string) (http.Handler, error) {
 		targetURL := joinUpstreamURL(base, r.URL)
 		req, err := jsRequestForURL(targetURL, r)
 		if err != nil {
-			http.Error(w, "wellnet: upstream request: "+err.Error(), http.StatusBadGateway)
+			http.Error(w, "welocal: upstream request: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 		res, err := awaitJSResponse(js.Global().Call("fetch", req))
 		if err != nil {
-			http.Error(w, "wellnet: upstream fetch: "+err.Error(), http.StatusBadGateway)
+			http.Error(w, "welocal: upstream fetch: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 		writeHandlerResult(w, res)

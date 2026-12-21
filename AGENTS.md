@@ -20,7 +20,7 @@
 | Lint / 格式化 | `gofmt -l . && go vet ./...` |
 | 构建 | `go build ./...` |
 | wasm 编译检查 | `GOOS=js GOARCH=wasm go build ./...` |
-| 构建 JS SDK wasm | `GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`（产物不提交；同目录另需 Go 自带 `wasm_exec.js`） |
+| 构建 JS SDK wasm | `GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm`（产物不提交；同目录另需 Go 自带 `wasm_exec.js`） |
 | 全量检查（提交前跑这个） | `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` |
 
 ## 目录
@@ -28,7 +28,7 @@
 - `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、yamux、无缝切换
 - `relay/`：salt-linker 设备侧与好友侧接入、WebRTC 信令（阶段 2）
 - `gateway/`：HTTP 服务访问 SDK（逻辑主机 `<service>.<friend>.<domain>`、`Client` / `Host`、yamux stream 上的 HTTP/1.1）
-- `sdk/`：可复用 Go 节点包（`Config` interface 仅作初始配置：`Domain`/`Direct`/`Peers`/`Device` + `sdk.NewNode`，原生可 import，供 PocketBase 等实现配置；之后通过 `AddPeer`/`UpdatePeer`/`RemovePeer`、`SetDeviceOptions`、`AddLinkURL`/`RemoveLinkURL`/`SetLinkURLs`、`SetServices`/`AddService`/`RemoveService` 命令式操作，无 reconcile/轮询）+ JS SDK（`sdk/cmd/wellnet-wasm` wasm 入口，统一 `create`/`node.fetch`/`node.close`，`config_js.go` 解析后实现 `sdk.Config`；`sdk/js/index.js` ESM 封装，`create()` 自动加载同目录 `wellnet.wasm`/`wasm_exec.js` 并为每次 create 启动独立 wasm 实例；用法见 `sdk/js/README.md`）
+- `sdk/`：可复用 Go 节点包（`Config` interface 仅作初始配置：`Domain`/`Direct`/`Peers`/`Device` + `sdk.NewNode`，原生可 import，供 PocketBase 等实现配置；之后通过 `AddPeer`/`UpdatePeer`/`RemovePeer`、`SetDeviceOptions`、`AddLinkURL`/`RemoveLinkURL`/`SetLinkURLs`、`SetServices`/`AddService`/`RemoveService` 命令式操作，无 reconcile/轮询）+ JS SDK（`sdk/cmd/welocal-wasm` wasm 入口，统一 `create`/`node.fetch`/`node.close`，`config_js.go` 解析后实现 `sdk.Config`；`sdk/js/index.js` ESM 封装，`create()` 自动加载同目录 `welocal.wasm`/`wasm_exec.js` 并为每次 create 启动独立 wasm 实例；用法见 `sdk/js/README.md`）
 - `browser/`：wasm 端到端入口 + Playwright/Node 端到端（阶段 2/4）
 - `docs/design.md`：架构与协议设计
 - 不要改：`go.sum`（由 go 命令维护，不手改）
@@ -37,14 +37,14 @@
 - 纯 Go 核心（`carrier/`、`tunnel/`）不得依赖网络 / PocketBase / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译、便于单测。
 - 会话加密沿用 Noise IK（X25519 + ChaChaPoly + BLAKE2s）；信令加密后走 ws text 帧。
 - 浏览器/Node 端：WS 载体用 `github.com/shynome/websocket`（coder/websocket 的 fork，浏览器中可用；不要再引入 coder/websocket）；WebRTC 直连与原生共用 `relay/` 的 pion/webrtc/v4 路径（pion 自带 js/wasm 实现），策略/重试/重连复用 `relay.RunDirect` / `relay.Manager`，不要在 `browser/` 或 `sdk/` 另写一套直连实现。
-- JS SDK：Go 核心编 wasm + `syscall/js`，不重写协议；统一 `create(config)` 返回 `node`（每次 create 独立 wasm 实例，Go `main` 启动即解析配置并通过 Promise 返回 node；配置解析独立放 `sdk/cmd/wellnet-wasm/config_js.go`）：`peers` 单表按关系配独立密钥（`identity`/`peerPublic`/`psk|pairingCode`，可选 `whipURLs` 出站、`transportMode` 覆盖），`device` 配置节点级 `linkURLs`/`services` 入站暴露服务（`services[name]` 支持 JS handler `(Request)=>Response|Promise<Response>` 与上游 URL 字符串，JS fetch 转发），`node.fetch(url, init?)` 出站、`node.close()` 返回 Promise。逻辑主机默认 `<service>.<friend>.we.localhost`。
+- JS SDK：Go 核心编 wasm + `syscall/js`，不重写协议；统一 `create(config)` 返回 `node`（每次 create 独立 wasm 实例，Go `main` 启动即解析配置并通过 Promise 返回 node；配置解析独立放 `sdk/cmd/welocal-wasm/config_js.go`）：`peers` 单表按关系配独立密钥（`identity`/`peerPublic`/`psk|pairingCode`，可选 `whipURLs` 出站、`transportMode` 覆盖），`device` 配置节点级 `linkURLs`/`services` 入站暴露服务（`services[name]` 支持 JS handler `(Request)=>Response|Promise<Response>` 与上游 URL 字符串，JS fetch 转发），`node.fetch(url, init?)` 出站、`node.close()` 返回 Promise。逻辑主机默认 `<service>.<friend>.we.localhost`。
 - Go gateway 也统一为 `gateway.Node`（`NewNode(NodeConfig{Friends, Services, Upstreams})`，`Do`/`Fetch`/`ProxyHandler`/`ServeSession`/`Close`），不单独暴露 Client/Host。
 - 浏览器端到端测试：`browser/e2e_test.go`（中继→直连切换→断线重连）与 `browser/sdk_e2e_test.go`（`create` + `node.fetch()` + `device` 暴露服务）编译 wasm 并用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中运行；`browser/sdk_node_e2e_test.go` 用 Node 加载同一 wasm 验证 Node 端；需先 `npm -C browser/e2e install`。
 - 错误处理：返回带上下文的 error；包间用哨兵错误。
 
 ## 坑与备注
-- 浏览器 WebSocket 子协议必须是合法 token，不能含 `/`；whip 子协议定为 `wellnet-v1`。
-- Go wasm 的 main 返回值即结束程序；e2e 里不要在 main 末尾用 `select {}` 常驻（会冻结页面事件循环），结果写全局变量后直接返回。需要常驻的 wasm SDK（`sdk/cmd/wellnet-wasm`）必须保留一个 pending timer（如 keepalive goroutine `time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，再 `select {}`。
+- 浏览器 WebSocket 子协议必须是合法 token，不能含 `/`；whip 子协议定为 `welocal-v1`。
+- Go wasm 的 main 返回值即结束程序；e2e 里不要在 main 末尾用 `select {}` 常驻（会冻结页面事件循环），结果写全局变量后直接返回。需要常驻的 wasm SDK（`sdk/cmd/welocal-wasm`）必须保留一个 pending timer（如 keepalive goroutine `time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，再 `select {}`。
 - Go wasm 里 `websocket.Conn.CloseNow` 会做 close 握手并等待对端事件；`carrier/ws_close_js.go` 用后台 goroutine 执行它，避免阻塞会话 teardown。
 - wasm 协作调度下，yamux `Stream.Read` 若在 `shutdownCh` 关闭时处于 WAIT 会忙等自旋冻住事件循环；`Session.closeWithErr` 在 `mux.Close()` 前先给 control stream / 活跃 stream 设过期 deadline 并等待 control 读循环退出；`relay/device.go` 关闭设备 link 的 yamux session 前也必须先给活跃/被 hijack 的 HTTP 流设过期 deadline，否则浏览器 host 的 `node.close()` 会冻住页面。
 - 浏览器 WebRTC 直连测试用本地 Chromium 并加 `--disable-features=WebRtcHideLocalIpsWithMdns`、`--no-sandbox`、`--disable-dev-shm-usage`。

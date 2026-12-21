@@ -1,4 +1,4 @@
-# well-net3 规格书
+# we-local 规格书
 
 - 状态：done
 - 更新：2026-12-17
@@ -36,7 +36,7 @@
   - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 yamux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
-  - 统一入口 `WellNet.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`device` 提供节点级 `linkURLs`/`services`/`transportMode` 入站，`peers[name].transportMode` 可覆盖
+  - 统一入口 `WeLocal.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`device` 提供节点级 `linkURLs`/`services`/`transportMode` 入站，`peers[name].transportMode` 可覆盖
   - `node.fetch(url, init?)` 返回标准 `Response`（浏览器与 Node）；`node.close()` 返回 Promise
   - `services` 支持 JS handler `(Request) => Response | Promise<Response>` 与上游 URL；入站按每个 peer 的 `KeyTag(identity.public)` 建 `Resolve` 映射，再按 `peerPublic` 匹配校验
   - 浏览器端继续复用 `relay.Manager` / `relay.RunDirect` / pion js/wasm；Node 端走 WS 中继（无 `RTCPeerConnection`，默认不尝试直连）
@@ -60,7 +60,7 @@
 - 场景 6（多 linker/恢复）：好友按优先级在多个 linker 间故障转移；直连断开且中继已关闭后 manager 自动重连重建会话
 - 场景 7（空闲/keepalive）：长时间无应用流活动会话被回收；对端失联由 keepalive 超时检测
 - 场景 8（Go/JS 访问方）：通过 `node.fetch("http://<service>.<friend>.we.localhost/...")` 或 Go `gateway.Node` 访问好友暴露的服务，GET/POST、请求头、响应头与 body 正常透传；未知 friend/service 返回错误
-- 场景 9（JS 服务方）：JS 节点通过 `WellNet.create({device: ...})` 暴露服务（JS handler 或上游 URL），支持多个入站好友，好友经隧道访问
+- 场景 9（JS 服务方）：JS 节点通过 `WeLocal.create({device: ...})` 暴露服务（JS handler 或上游 URL），支持多个入站好友，好友经隧道访问
 
 ## 4. 验收标准（必须可验证）
 - AC-1：内存载体上能建立会话，多流并发可靠传输（单测）｜验证：`go test ./tunnel/...`
@@ -76,8 +76,8 @@
 - AC-11（阶段 3）：可配置 keepalive interval/timeout 与 idle timeout；无应用活动达到 idle 关闭（ErrIdleTimeout），keepalive 不刷新 idle，失联由 keepalive 超时检测｜验证：`go test ./tunnel/...`
 - AC-12（阶段 3）：集成测试拉起 `../salt-linker/salt-linker` 进程完成上述中继/直连/策略/故障转移/恢复验证｜验证：`go test ./relay/...`
 - AC-13（阶段 4）：Go SDK `gateway.Node` 在内存会话上完成 `<service>.<friend>.we.localhost` 解析、`Do`/`ProxyHandler` 经 yamux stream 访问 `ServeSession` 暴露的服务（GET/POST、headers、body、未知 friend/service 错误）｜验证：`go test ./gateway/...`
-- AC-14（阶段 4）：浏览器 wasm 中 JS SDK `WellNet.create` + `node.fetch()` 访问 Go 节点 `gateway.Node.ServeSession` 暴露的服务｜验证：`go test ./browser/...`（Playwright）
-- AC-15（阶段 4）：JS SDK `WellNet.create({peers, device})` 在浏览器/Node 中暴露服务（每 peer 独立密钥、`peers[name].transportMode` 可覆盖），访客经隧道访问成功｜验证：`go test ./browser/...`（Playwright + Node）
+- AC-14（阶段 4）：浏览器 wasm 中 JS SDK `WeLocal.create` + `node.fetch()` 访问 Go 节点 `gateway.Node.ServeSession` 暴露的服务｜验证：`go test ./browser/...`（Playwright）
+- AC-15（阶段 4）：JS SDK `WeLocal.create({peers, device})` 在浏览器/Node 中暴露服务（每 peer 独立密钥、`peers[name].transportMode` 可覆盖），访客经隧道访问成功｜验证：`go test ./browser/...`（Playwright + Node）
 - AC-16（阶段 4）：WebSocket 依赖切换为 `github.com/shynome/websocket`，全量测试与 wasm 编译通过｜验证：`go test ./... && GOOS=js GOARCH=wasm go build ./...`
 
 ## 5. 约束
@@ -95,7 +95,7 @@
 - HTTP 服务访问（阶段 4）：
   - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = we.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
-  - JS SDK：`WellNet.create({direct?, peers, device?})` → `{fetch(url, init?), close()}`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`transportMode`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}`、`transportMode` 等；`node.close()` 返回 Promise
+  - JS SDK：`WeLocal.create({direct?, peers, device?})` → `{fetch(url, init?), close()}`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`transportMode`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}`、`transportMode` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
 
 ## 7. 未决问题

@@ -1,4 +1,4 @@
-// Package sdk builds and runs a well-net node from a pluggable Config.
+// Package sdk builds and runs a we-local node from a pluggable Config.
 package sdk
 
 import (
@@ -32,10 +32,10 @@ func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
 		peer.IP = DefaultPeerIP
 	}
 	if net.ParseIP(peer.IP) == nil {
-		return PeerConfig{}, fmt.Errorf("wellnet: peer %q invalid ip %q", peer.Name, peer.IP)
+		return PeerConfig{}, fmt.Errorf("welocal: peer %q invalid ip %q", peer.Name, peer.IP)
 	}
 	if peer.Pairing && peer.Dial.PairingCode == "" {
-		return PeerConfig{}, fmt.Errorf("wellnet: pairing peer %q requires pairing code", peer.Name)
+		return PeerConfig{}, fmt.Errorf("welocal: pairing peer %q requires pairing code", peer.Name)
 	}
 	return peer, nil
 }

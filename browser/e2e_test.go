@@ -176,14 +176,14 @@ func buildBrowserWasm(t *testing.T) (dir string) {
 	}
 
 	indexHTML := `<!doctype html>
-<html><head><meta charset="utf-8"><title>well-net wasm</title></head>
+<html><head><meta charset="utf-8"><title>we-local wasm</title></head>
 <body>
 <script src="wasm_exec.js"></script>
 <script>
   const go = new Go();
   WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
     .then((result) => { go.run(result.instance); })
-    .catch((err) => { window.__wellnetResult = JSON.stringify({ ok: false, error: "wasm load: " + err }); });
+    .catch((err) => { window.__welocalResult = JSON.stringify({ ok: false, error: "wasm load: " + err }); });
 </script>
 </body></html>
 `

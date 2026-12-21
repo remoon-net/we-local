@@ -28,7 +28,7 @@ import (
 func buildSDKWasm(t *testing.T) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "wellnet.wasm"), "./sdk/cmd/wellnet-wasm")
+	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "welocal.wasm"), "./sdk/cmd/welocal-wasm")
 	cmd.Dir = ".."
 	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -155,23 +155,23 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 	}
 
 	indexHTML := `<!doctype html>
-<html><head><meta charset="utf-8"><title>well-net sdk</title></head>
+<html><head><meta charset="utf-8"><title>we-local sdk</title></head>
 <body>
 <script>
-window.__wellnetConfig = ` + string(cfgJSON) + `;
-window.__wellnetPhase = "boot";
+window.__welocalConfig = ` + string(cfgJSON) + `;
+window.__welocalPhase = "boot";
 setTimeout(() => {
-  if (typeof window.__wellnetResult !== "string") {
-    window.__wellnetResult = JSON.stringify({ ok: false, error: "page timeout at phase " + window.__wellnetPhase });
+  if (typeof window.__welocalResult !== "string") {
+    window.__welocalResult = JSON.stringify({ ok: false, error: "page timeout at phase " + window.__welocalPhase });
   }
 }, 35000);
 </script>
 <script type="module">
 import { create } from "./index.js";
 const out = { ok: false };
-const phase = (p) => { window.__wellnetPhase = p; };
+const phase = (p) => { window.__welocalPhase = p; };
 try {
-    const cfg = window.__wellnetConfig;
+    const cfg = window.__welocalConfig;
     phase("wasm-loading");
     const node = await create({
       direct: { policy: "relay_only" },
@@ -228,7 +228,7 @@ try {
   } catch (err) {
     out.error = String((err && err.stack) || err);
   }
-  window.__wellnetResult = JSON.stringify(out);
+  window.__welocalResult = JSON.stringify(out);
 </script>
 </body></html>
 `
@@ -250,7 +250,7 @@ try {
 			return
 		}
 		switch name {
-		case "wellnet.wasm":
+		case "welocal.wasm":
 			w.Header().Set("Content-Type", "application/wasm")
 		case "wasm_exec.js", "index.js":
 			w.Header().Set("Content-Type", "text/javascript")

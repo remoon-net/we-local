@@ -24,7 +24,7 @@ func promise(fn func() (js.Value, error)) js.Value {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				reject.Invoke(jsError(fmt.Errorf("wellnet: panic: %v", r)))
+				reject.Invoke(jsError(fmt.Errorf("welocal: panic: %v", r)))
 			}
 		}()
 		v, err := fn()
@@ -43,7 +43,7 @@ func jsError(err error) js.Value {
 
 func jsErrorToErr(v js.Value) error {
 	if v.IsUndefined() || v.IsNull() {
-		return errors.New("wellnet: js error")
+		return errors.New("welocal: js error")
 	}
 	if msg := v.Get("message"); !msg.IsUndefined() && msg.Type() == js.TypeString {
 		return errors.New(msg.String())

@@ -1,4 +1,4 @@
-// Package gateway provides HTTP access over well-net tunnel sessions.
+// Package gateway provides HTTP access over we-local tunnel sessions.
 //
 // A logical host has the form <service>.<friend>.<domain> (default
 // we.localhost). Node unifies both directions: outbound fetches open one

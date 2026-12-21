@@ -9,7 +9,7 @@
   },
   "files": [
     "index.js",
-    "wellnet.wasm",
+    "welocal.wasm",
     "wasm_exec.js",
     "README.md"
   ],

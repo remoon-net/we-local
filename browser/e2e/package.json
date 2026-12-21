@@ -1,5 +1,5 @@
 {
-  "name": "well-net3-browser-e2e",
+  "name": "we-local-browser-e2e",
   "private": true,
   "type": "module",
   "dependencies": {

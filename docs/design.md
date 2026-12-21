@@ -1,4 +1,4 @@
-# well-net3 设计文档
+# we-local 设计文档
 
 > 好友间 P2P 网络传输层：WebRTC 直连 + salt-linker WS 中继 + KCP 无缝切换。
 > 本文档随实现逐步完善；阶段 1 只覆盖传输核心。
@@ -121,9 +121,9 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 - 设备侧（`relay.ServeDevice`）：
   - `websocket.Dial(linkURL, Subprotocols: ["wshttp", "link"])`；
   - `websocket.NetConn(ctx, conn, MessageBinary)` → `yamux.Server` → `http.Serve`；
-  - `/api/salt/whip/` 上 `websocket.Accept(Subprotocols: ["wellnet-v1"])`，包装为 `WSCarrier` 交给上层回调；
+  - `/api/salt/whip/` 上 `websocket.Accept(Subprotocols: ["welocal-v1"])`，包装为 `WSCarrier` 交给上层回调；
   - 断线按指数退避重连（1s → 30s）。
-- 好友侧（`relay.DialWhip`）：`websocket.Dial(whipURL, Subprotocols: ["wellnet-v1"])`，非 101 响应映射为 `StatusError`。
+- 好友侧（`relay.DialWhip`）：`websocket.Dial(whipURL, Subprotocols: ["welocal-v1"])`，非 101 响应映射为 `StatusError`。
 - 数据面：tunnel 握手 / record / KCP 跑在 whip WS 之上；数据走 ws binary 帧，控制信令密封后走 ws text 帧（`{"v":1,"d":"<base64(record)>"}`）。
 - 控制消息发送在 `Session` 内用 `controlSendMu` 串行化，保证并发发送时 record nonce 写入顺序严格递增。
 - 控制消息接收用无界队列（`enqueueControl` / `RecvControl`），读循环不阻塞，避免大量信令帧阻塞同一条 WS 上的 KCP binary 帧。
@@ -136,7 +136,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
   - 控制消息类型 `direct`；payload 为 `{"type":"offer|answer|candidate","attempt":...,"sdp":...,"candidate":...}`；
   - `attempt` 隔离后台重试的过期 offer/answer/candidate（空值兼容旧/browser 端）；
   - candidate 为 `RTCICECandidate.toJSON()` 对象（`candidate` / `sdpMid` / `sdpMLineIndex` / `usernameFragment`）。
-- DataChannel label `well-net`，`ordered=false`、`maxRetransmits=0`（可靠性交给 KCP）；DC open 后 `UseDirect`，`WaitDirectFirst` 确认对端也在 DC 上发出 KCP 包后 drain 500ms 再 `CloseRelay`。
+- DataChannel label `we-local`，`ordered=false`、`maxRetransmits=0`（可靠性交给 KCP）；DC open 后 `UseDirect`，`WaitDirectFirst` 确认对端也在 DC 上发出 KCP 包后 drain 500ms 再 `CloseRelay`。
 - 远程 candidate 在 remoteDescription 设置前先缓存，设置后回放。
 - 浏览器端直接连接本地模拟 salt-linker 时，Chromium 需禁用 mDNS host candidate 混淆（`--disable-features=WebRtcHideLocalIpsWithMdns`）。
 
@@ -144,7 +144,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 
 - 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
 - WS 载体在 wasm 下由 `github.com/shynome/websocket` 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
-- `browser/cmd/e2e` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__wellnetResult`。
+- `browser/cmd/e2e` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__welocalResult`。
 - `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点（首配时下发 PSK，之后用 PSK 接受连接），用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
 
 ## 11. 目录
@@ -154,7 +154,7 @@ carrier/   carrier.go, memory.go, ws.go, datachannel.go
 tunnel/    handshake.go, record.go, kcp.go, mux.go, control.go, session.go, psk.go
 relay/     device.go, whip.go, direct.go, direct_native.go, direct_js.go, manager.go
 gateway/   hostname.go, client.go, host.go
-sdk/       config.go, node.go, device.go（可复用节点 + Config interface）, cmd/wellnet-wasm/（wasm 入口）, js/index.js（ESM 封装）
+sdk/       config.go, node.go, device.go（可复用节点 + Config interface）, cmd/welocal-wasm/（wasm 入口）, js/index.js（ESM 封装）
 browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 ```
 
@@ -219,10 +219,10 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 - 内部 `client` / `host` 不单独导出；一个配置里 `Friends` 和 `Services`/`Upstreams` 可同时存在；`NodeConfig` 允许为空，后续可通过 `SetFriendsFunc` / `SetServicesFunc` 动态提供。
 - 错误：`ErrInvalidHost` / `ErrUnknownFriend` / `ErrUnknownService`；本地 `ProxyHandler()` 对应 404/502/504；未知 service 404，上游不可达 502。
 
-### JS SDK（`sdk/cmd/wellnet-wasm` + `sdk/js/index.js`）
+### JS SDK（`sdk/cmd/welocal-wasm` + `sdk/js/index.js`）
 
-- 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
-- 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__wellnetInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
+- 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
+- 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__welocalInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - Go 端按文件拆分：`config_js.go`（配置解析并实现 `sdk.Config`）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
 - 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Direct`/`Peers`/`Device`）、`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`Do`/`Fetch`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`、`SetServices` / `AddService` / `RemoveService`；没有周期 reconcile 或轮询。允许空配置启动；入站 services 通过 `gateway.Node.SetServicesFunc` 每请求读取当前表，出站 friends 通过 `gateway.Node.SetFriendsFunc` 每请求读取当前 Manager 表。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。

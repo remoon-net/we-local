@@ -40,7 +40,7 @@ yamux                             ← 多路复用
 | `tunnel/` | Noise 握手、record 加密、KCP、yamux、无缝切换 |
 | `relay/` | salt-linker 设备侧 / 好友侧接入、WebRTC 信令、直连策略与重连 |
 | `gateway/` | HTTP 服务访问核心（逻辑主机路由、`Node`、yamux stream 上的 HTTP/1.1） |
-| `sdk/` | 可复用 Go 节点包；`sdk/cmd/wellnet-wasm` + `sdk/js/` 为 JS SDK |
+| `sdk/` | 可复用 Go 节点包；`sdk/cmd/welocal-wasm` + `sdk/js/` 为 JS SDK |
 | `browser/` | wasm 端到端测试（Playwright / Node） |
 
 ## 快速开始（JS SDK）
@@ -50,7 +50,7 @@ yamux                             ← 多路复用
 构建 wasm：
 
 ```sh
-GOOS=js GOARCH=wasm go build -o sdk/js/wellnet.wasm ./sdk/cmd/wellnet-wasm
+GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 ```
 

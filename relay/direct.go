@@ -19,7 +19,7 @@ import (
 
 const (
 	directSignalType       = "direct"
-	directDataChannelLabel = "well-net"
+	directDataChannelLabel = "we-local"
 	defaultDirectTimeout   = 30 * time.Second
 	directVerifyTimeout    = 5 * time.Second
 	directDrainWindow      = 500 * time.Millisecond

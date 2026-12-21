@@ -43,7 +43,7 @@ var (
 	ErrPSK           = errors.New("tunnel: invalid preshared key")
 )
 
-var handshakePrologue = []byte("well-net3/2")
+var handshakePrologue = []byte("we-local/2")
 
 // Identity is one side of a relationship key pair.
 type Identity struct {
@@ -76,7 +76,7 @@ func KeyTag(publicKey []byte) [keyTagLen]byte {
 // sides from the Noise channel binding.
 func deriveSessionID(binding []byte) (string, error) {
 	raw := make([]byte, 10)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, binding, nil, []byte("well-net3 session id v1")), raw); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, binding, nil, []byte("we-local session id v1")), raw); err != nil {
 		return "", err
 	}
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw), nil

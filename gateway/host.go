@@ -220,5 +220,5 @@ func (l *sessionListener) Addr() net.Addr {
 
 type gatewayAddr struct{}
 
-func (gatewayAddr) Network() string { return "well-net" }
-func (gatewayAddr) String() string  { return "well-net" }
+func (gatewayAddr) Network() string { return "we-local" }
+func (gatewayAddr) String() string  { return "we-local" }
