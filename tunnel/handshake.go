@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"time"
 
 	"github.com/flynn/noise"
@@ -38,6 +39,7 @@ var (
 	ErrPairing       = errors.New("tunnel: pairing rejected")
 	ErrUnknownKeyTag = errors.New("tunnel: unknown key tag")
 	ErrDirectUnavail = errors.New("tunnel: direct transport unavailable")
+	ErrNoTransport   = errors.New("tunnel: transport mode 0 (neither relay nor direct supported)")
 	ErrPSK           = errors.New("tunnel: invalid preshared key")
 )
 
@@ -233,8 +235,12 @@ func dialHandshake(ctx context.Context, c carrier.Carrier, cfg DialConfig) (hand
 	if err := json.Unmarshal(ackPayload, &ack); err != nil {
 		return handshakeResult{}, fmt.Errorf("%w: ack payload: %v", ErrHandshake, err)
 	}
-	if ack.Protocol != protocolVersion || ack.TransportMode == 0 {
+	if ack.Protocol != protocolVersion {
 		return handshakeResult{}, ErrHandshake
+	}
+	if ack.TransportMode == 0 {
+		log.Printf("tunnel: closing connection: peer advertised transport mode 0 (neither relay nor direct supported)")
+		return handshakeResult{}, ErrNoTransport
 	}
 	// Noise IK completes with msg2: the initiator's static key travelled in
 	// msg1, so no msg3 exists and data may start immediately.
@@ -289,6 +295,10 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 	} else if tag != KeyTag(cfg.Identity.Public) {
 		return handshakeResult{}, ErrUnknownKeyTag
 	}
+	if target.TransportMode == 0 {
+		log.Printf("tunnel: closing connection: transport mode 0 (neither relay nor direct supported), key_tag=%x", tag)
+		return handshakeResult{}, ErrNoTransport
+	}
 
 	hs, err := noise.NewHandshakeState(noise.Config{
 		CipherSuite:           noiseCipherSuite(),
@@ -336,9 +346,6 @@ func acceptHandshake(ctx context.Context, c carrier.Carrier, cfg AcceptConfig) (
 	}
 
 	mode := target.TransportMode
-	if mode == 0 {
-		mode = TransportRelay
-	}
 	ackPayload, err := json.Marshal(helloAck{TransportMode: mode, Protocol: protocolVersion})
 	if err != nil {
 		return handshakeResult{}, fmt.Errorf("%w: ack payload: %v", ErrHandshake, err)

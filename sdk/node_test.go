@@ -351,6 +351,9 @@ func TestNodePairingModeInboundHandshake(t *testing.T) {
 		t.Fatalf("NewNode: %v", err)
 	}
 	t.Cleanup(func() { _ = node.Close() })
+	if err := node.SetDeviceOptions(DeviceOptions{TransportMode: tunnel.TransportRelay | tunnel.TransportDirect}); err != nil {
+		t.Fatalf("SetDeviceOptions: %v", err)
+	}
 
 	type paired struct {
 		name string

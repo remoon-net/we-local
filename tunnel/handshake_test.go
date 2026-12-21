@@ -235,9 +235,10 @@ func TestHandshakeWithPSK(t *testing.T) {
 		PSK:        psk,
 	}
 	acceptCfg := AcceptConfig{
-		Identity:   host,
-		PeerPublic: visitor.Public,
-		PSK:        psk,
+		Identity:      host,
+		PeerPublic:    visitor.Public,
+		PSK:           psk,
+		TransportMode: TransportRelay | TransportDirect,
 	}
 
 	dialRes, dialErr, acceptRes, acceptErr := runHandshake(t, dialCfg, acceptCfg)
@@ -261,8 +262,9 @@ func TestHandshakeVerifyReturnsPSK(t *testing.T) {
 	}
 
 	target := AcceptTarget{
-		Identity:   host,
-		PeerPublic: visitor.Public,
+		Identity:      host,
+		PeerPublic:    visitor.Public,
+		TransportMode: TransportRelay | TransportDirect,
 		Verify: func(peerStatic []byte, pairingCode string) ([]byte, error) {
 			if pairingCode != "" {
 				return nil, ErrPairing
@@ -310,6 +312,7 @@ func TestHandshakeRejectsWrongPSK(t *testing.T) {
 		Identity:         host,
 		PeerPublic:       visitor.Public,
 		PSK:              pskB,
+		TransportMode:    TransportRelay,
 		HandshakeTimeout: 500 * time.Millisecond,
 	}
 
@@ -326,14 +329,14 @@ func TestHandshakeRejectsInvalidPSK(t *testing.T) {
 
 	_, dialErr, _, _ := runHandshake(t,
 		DialConfig{Identity: visitor, PeerPublic: host.Public, PSK: short},
-		AcceptConfig{Identity: host, PeerPublic: visitor.Public, PSK: short},
+		AcceptConfig{Identity: host, PeerPublic: visitor.Public, PSK: short, TransportMode: TransportRelay},
 	)
 	if !errors.Is(dialErr, ErrPSK) {
 		t.Fatalf("dial err = %v, want ErrPSK", dialErr)
 	}
 }
 
-func TestHandshakeDefaultTransportMode(t *testing.T) {
+func TestHandshakeRejectsZeroTransportMode(t *testing.T) {
 	ids := newIdentities(t, 2)
 	host, visitor := ids[0], ids[1]
 
@@ -348,12 +351,12 @@ func TestHandshakeDefaultTransportMode(t *testing.T) {
 		PairingCode: "123456",
 	}
 
-	dialRes, dialErr, _, acceptErr := runHandshake(t, dialCfg, acceptCfg)
-	if dialErr != nil || acceptErr != nil {
-		t.Fatalf("handshake failed: dial=%v accept=%v", dialErr, acceptErr)
+	_, dialErr, _, acceptErr := runHandshake(t, dialCfg, acceptCfg)
+	if !errors.Is(acceptErr, ErrNoTransport) {
+		t.Fatalf("accept err = %v, want ErrNoTransport", acceptErr)
 	}
-	if dialRes.transportMode != TransportRelay {
-		t.Fatalf("transport mode = %d, want TransportRelay", dialRes.transportMode)
+	if dialErr == nil {
+		t.Fatal("dial succeeded with transport mode 0")
 	}
 }
 
@@ -363,7 +366,7 @@ func TestHandshakeRejectsEmptyCredentials(t *testing.T) {
 
 	_, dialErr, _, acceptErr := runHandshake(t,
 		DialConfig{Identity: visitor, PeerPublic: host.Public, HandshakeTimeout: 500 * time.Millisecond},
-		AcceptConfig{Identity: host, PeerPublic: visitor.Public, HandshakeTimeout: 500 * time.Millisecond},
+		AcceptConfig{Identity: host, PeerPublic: visitor.Public, TransportMode: TransportRelay, HandshakeTimeout: 500 * time.Millisecond},
 	)
 	if !errors.Is(acceptErr, ErrPairing) {
 		t.Fatalf("accept err = %v, want ErrPairing", acceptErr)
@@ -377,7 +380,7 @@ func TestSessionIDsDifferPerHandshake(t *testing.T) {
 	ids := newIdentities(t, 2)
 	host, visitor := ids[0], ids[1]
 	dialCfg := DialConfig{Identity: visitor, PeerPublic: host.Public, PairingCode: "123456"}
-	acceptCfg := AcceptConfig{Identity: host, PeerPublic: visitor.Public, PairingCode: "123456"}
+	acceptCfg := AcceptConfig{Identity: host, PeerPublic: visitor.Public, PairingCode: "123456", TransportMode: TransportRelay}
 
 	first, _, _, _ := runHandshake(t, dialCfg, acceptCfg)
 	second, _, _, _ := runHandshake(t, dialCfg, acceptCfg)

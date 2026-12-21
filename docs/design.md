@@ -53,6 +53,8 @@ node2(访问方)                            node1(被访问方)
   msg2 payload:  {transport_mode, protocol}
 ```
 
+- `transport_mode` 是能力位掩码（`1=relay`、`2=direct`、`3=relay|direct`）；`0` 表示两种传输都不支持，接收方直接拒绝并断开连接，双方均输出警告日志（不回退中继）。
+
 - 认证方式（按优先级）：
   - **PSK**：双方持有同一把 32 字节关系密钥（`DialConfig.PSK` / `AcceptConfig.PSK` 或
     `AcceptTarget.Verify` 返回），握手用 IKpsk2 完成双向认证，不再校验配对码；

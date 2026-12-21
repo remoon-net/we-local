@@ -106,6 +106,7 @@ func TestPSKExchangeAndReconnect(t *testing.T) {
 			Identity:         host,
 			PeerPublic:       visitor.Public,
 			PSK:              psk,
+			TransportMode:    TransportRelay | TransportDirect,
 			HandshakeTimeout: 2 * time.Second,
 		},
 	)
