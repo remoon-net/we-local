@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.3] - 2026-12-22
+
+- 移除: 定时 ping 相关接口（`PeerConfig.PingInterval`、`tunnel.Session.Ping`、JS SDK `pingInterval`）；保留 `OnDemand` 按需连接与会话空闲超时配置
+
 ## [0.2.2] - 2026-12-21
 
 - 添加: `relay.ManagerConfig.OnDemand` 按需连接模式

@@ -1,6 +1,6 @@
 {
   "name": "@remoon.net/we-local",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "we-local JS SDK: access friends' HTTP services or expose your own over a P2P tunnel (WebRTC direct + salt-linker WS relay)",
   "type": "module",
   "main": "index.js",
