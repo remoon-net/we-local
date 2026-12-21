@@ -292,38 +292,6 @@ func (s *Session) idleLoop(timeout time.Duration) {
 	}
 }
 
-// Ping sends a yamux ping frame and refreshes the idle activity timer on success.
-func (s *Session) Ping(ctx context.Context) error {
-	select {
-	case <-s.done:
-		return io.ErrClosedPipe
-	default:
-	}
-	s.resMu.Lock()
-	mux := s.mux
-	s.resMu.Unlock()
-	if mux == nil {
-		return io.ErrClosedPipe
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := mux.Ping()
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			return err
-		}
-		s.touch()
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.done:
-		return io.ErrClosedPipe
-	}
-}
-
 // ID is the session identifier shared by both sides.
 func (s *Session) ID() string { return s.id }
 

@@ -325,17 +325,6 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 		}
 		onDemand = od.Bool()
 	}
-	pingInterval := time.Duration(0)
-	if pv := v.Get("pingInterval"); !pv.IsUndefined() && !pv.IsNull() {
-		if pv.Type() != js.TypeNumber {
-			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q pingInterval must be a number of seconds", name)
-		}
-		seconds := pv.Float()
-		if seconds < 0 || seconds > 120 {
-			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q pingInterval must be between 0 and 120 seconds", name)
-		}
-		pingInterval = time.Duration(seconds * float64(time.Second))
-	}
 	reconnectMin, err := parseDurationMillis(v.Get("reconnectMin"), "peers."+name+".reconnectMin", 0)
 	if err != nil {
 		return sdk.PeerConfig{}, err
@@ -362,7 +351,6 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 			ReconnectMin: reconnectMin,
 			ReconnectMax: reconnectMax,
 		},
-		PingInterval:  pingInterval,
 		TransportMode: transportMode,
 	}, nil
 }

@@ -108,31 +108,6 @@ func TestSessionIdleTimeoutResetByStreamActivity(t *testing.T) {
 	}
 }
 
-func TestSessionPingResetsIdleTimeout(t *testing.T) {
-	dialSess, _ := newSessionPairWithSessionConfig(t,
-		SessionConfig{IdleTimeout: 300 * time.Millisecond, KeepAliveInterval: 20 * time.Millisecond, KeepAliveTimeout: 500 * time.Millisecond},
-		SessionConfig{IdleTimeout: -1},
-	)
-	for i := 0; i < 5; i++ {
-		time.Sleep(80 * time.Millisecond)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err := dialSess.Ping(ctx)
-		cancel()
-		if err != nil {
-			t.Fatalf("ping %d: %v", i, err)
-		}
-		select {
-		case <-dialSess.Done():
-			t.Fatalf("session closed while pinging: %v", dialSess.Err())
-		default:
-		}
-	}
-	waitSessionDone(t, dialSess, 2*time.Second)
-	if !errors.Is(dialSess.Err(), ErrIdleTimeout) {
-		t.Fatalf("dial session err = %v, want ErrIdleTimeout", dialSess.Err())
-	}
-}
-
 type gateState struct {
 	once   sync.Once
 	closed chan struct{}
