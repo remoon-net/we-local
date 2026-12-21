@@ -19,6 +19,21 @@ type linkWorker struct {
 	cancel context.CancelFunc
 }
 
+const (
+	PeerTransportRelay  = "relay"
+	PeerTransportDirect = "direct"
+)
+
+// PeerStatus describes the current tunnel connection state of one peer.
+type PeerStatus struct {
+	Name      string
+	Connected bool
+	Transport string
+	Outbound  bool
+	Inbound   bool
+	SessionID string
+}
+
 // Node is a running we-local node built from a Config. NewNode consumes Config
 // once to build the initial state; later changes are made imperatively through
 // AddPeer / UpdatePeer / RemovePeer, link and service methods, and
@@ -181,6 +196,89 @@ func (n *Node) serviceHandlers() map[string]http.Handler {
 		handlers[name] = handler
 	}
 	return handlers
+}
+
+// PeerStatus reports the connection state of a configured peer. The second
+// return value is false when the peer is not configured.
+func (n *Node) PeerStatus(name string) (PeerStatus, bool) {
+	n.peersMu.RLock()
+	_, exists := n.peers[name]
+	n.peersMu.RUnlock()
+	if !exists {
+		return PeerStatus{}, false
+	}
+
+	status := PeerStatus{Name: name}
+	n.mu.Lock()
+	mgr := n.managers[name]
+	var inbound []*tunnel.Session
+	for sess, peerName := range n.inbound {
+		if peerName == name {
+			inbound = append(inbound, sess)
+		}
+	}
+	n.mu.Unlock()
+
+	if mgr != nil {
+		if ms := mgr.Status(); ms.Connected {
+			status.Connected = true
+			status.Outbound = true
+			status.SessionID = ms.SessionID
+			if ms.Direct {
+				status.Transport = PeerTransportDirect
+			} else {
+				status.Transport = PeerTransportRelay
+			}
+		}
+	}
+	for _, sess := range inbound {
+		if !sessionActive(sess) {
+			continue
+		}
+		status.Connected = true
+		status.Inbound = true
+		transport := PeerTransportRelay
+		if sess.DirectActive() {
+			transport = PeerTransportDirect
+		}
+		if status.Transport != PeerTransportDirect {
+			status.Transport = transport
+		}
+		if status.SessionID == "" {
+			status.SessionID = sess.ID()
+		}
+	}
+	return status, true
+}
+
+// PeerStatuses returns the connection state of every configured peer.
+func (n *Node) PeerStatuses() map[string]PeerStatus {
+	n.peersMu.RLock()
+	names := make([]string, 0, len(n.peers))
+	for name := range n.peers {
+		names = append(names, name)
+	}
+	n.peersMu.RUnlock()
+
+	statuses := make(map[string]PeerStatus, len(names))
+	for _, name := range names {
+		if status, ok := n.PeerStatus(name); ok {
+			statuses[name] = status
+		}
+	}
+	return statuses
+}
+
+func sessionActive(sess *tunnel.Session) bool {
+	if sess == nil {
+		return false
+	}
+	select {
+	case <-sess.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 func (n *Node) startManagerLocked(name string) {

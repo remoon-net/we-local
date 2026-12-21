@@ -17,6 +17,14 @@ const (
 // ErrManagerClosed is returned by Manager.Session after Close.
 var ErrManagerClosed = errors.New("relay: manager closed")
 
+// ManagerStatus describes the current outbound session of a Manager.
+type ManagerStatus struct {
+	Connected     bool
+	Direct        bool
+	TransportMode uint8
+	SessionID     string
+}
+
 // ManagerConfig configures a reconnecting friend-side session manager.
 type ManagerConfig struct {
 	// WhipURLs are tried in order for every connection attempt.
@@ -240,6 +248,27 @@ func (m *Manager) isClosed() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.closed
+}
+
+// Status returns a snapshot of the manager's current outbound session.
+func (m *Manager) Status() ManagerStatus {
+	m.mu.Lock()
+	sess := m.current
+	m.mu.Unlock()
+	if sess == nil {
+		return ManagerStatus{}
+	}
+	select {
+	case <-sess.Done():
+		return ManagerStatus{}
+	default:
+	}
+	return ManagerStatus{
+		Connected:     true,
+		Direct:        sess.DirectActive(),
+		TransportMode: sess.TransportMode(),
+		SessionID:     sess.ID(),
+	}
 }
 
 // Session returns the current live session, waiting until one is available or

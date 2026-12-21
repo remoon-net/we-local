@@ -86,7 +86,7 @@ await node.close();
 
 ## 快速开始（Go SDK）
 
-Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，入站 `ServeSession`），或用 `sdk.NewNode` 组合 `relay.Manager`、设备接入与 `gateway.Node` 构成完整节点，并按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs`、`AddService` 等做命令式变更。
+Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，入站 `ServeSession`），或用 `sdk.NewNode` 组合 `relay.Manager`、设备接入与 `gateway.Node` 构成完整节点，并按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs`、`AddService` 等做命令式变更。连接状态可通过 `sdk.Node.PeerStatus(name)` / `PeerStatuses()` 查询（返回连接方向、`relay`/`direct` 传输与会话 ID）。
 
 ## 开发
 

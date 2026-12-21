@@ -87,6 +87,9 @@ func TestManagerReconnectsAfterDirectDrop(t *testing.T) {
 	waitForCondition(t, 10*time.Second, func() bool {
 		return sess1.DirectActive()
 	}, "first session did not upgrade to direct")
+	if status := mgr.Status(); !status.Connected || !status.Direct || status.SessionID != sess1.ID() {
+		t.Fatalf("manager status = %+v, want connected direct session %s", status, sess1.ID())
+	}
 	echoOverSession(t, sess1, "before-drop")
 	waitForCondition(t, 5*time.Second, func() bool {
 		return sess1.RelayClosed()
@@ -135,6 +138,9 @@ func TestManagerReconnectsAfterDirectDrop(t *testing.T) {
 	defer closedCancel()
 	if _, err := mgr.Session(closedCtx); !errors.Is(err, ErrManagerClosed) {
 		t.Fatalf("Session after Close err = %v, want ErrManagerClosed", err)
+	}
+	if status := mgr.Status(); status.Connected {
+		t.Fatalf("manager status after Close = %+v, want disconnected", status)
 	}
 
 	deviceCancel()

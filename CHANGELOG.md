@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-21
+
+- 添加: `relay.Manager.Status()` 与 `sdk.Node.PeerStatus()` / `PeerStatuses()` 连接状态查询（连接方向、`relay`/`direct` 传输与会话 ID）
+
 ## [0.2.0] - 2026-12-21
 
 - 变更: 模块路径改为 `remoon.net/we-local`

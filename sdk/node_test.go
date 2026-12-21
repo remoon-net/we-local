@@ -195,6 +195,45 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	}
 }
 
+func TestNodePeerStatuses(t *testing.T) {
+	node, err := NewNode(&testConfig{})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+
+	if _, ok := node.PeerStatus("alice"); ok {
+		t.Fatal("unknown peer reported a status")
+	}
+	if len(node.PeerStatuses()) != 0 {
+		t.Fatalf("empty node statuses = %v, want empty", node.PeerStatuses())
+	}
+
+	peer := PeerConfig{
+		Name: "alice",
+		ManagerConfig: relay.ManagerConfig{
+			WhipURLs: []string{"ws://127.0.0.1:1/api/salt/whip/ep"},
+		},
+	}
+	if err := node.AddPeer(peer); err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+	status, ok := node.PeerStatus("alice")
+	if !ok || status.Name != "alice" || status.Connected || status.Transport != "" || status.Outbound || status.Inbound {
+		t.Fatalf("disconnected peer status = %+v (ok=%v)", status, ok)
+	}
+	if statuses := node.PeerStatuses(); len(statuses) != 1 || statuses["alice"].Connected {
+		t.Fatalf("node statuses = %+v, want alice disconnected", statuses)
+	}
+
+	if err := node.RemovePeer("alice"); err != nil {
+		t.Fatalf("RemovePeer: %v", err)
+	}
+	if _, ok := node.PeerStatus("alice"); ok {
+		t.Fatal("removed peer still reported a status")
+	}
+}
+
 func TestNodeImperativeDeviceOperations(t *testing.T) {
 	node, err := NewNode(&testConfig{})
 	if err != nil {
