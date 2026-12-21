@@ -1,4 +1,4 @@
-# well-net JS SDK
+# we-local JS SDK
 
 在浏览器（wasm）和 Node.js 中访问好友暴露的 HTTP 服务，或把自己的服务暴露给好友。
 

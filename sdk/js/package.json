@@ -1,7 +1,7 @@
 {
   "name": "@remoon.net/we-local",
   "version": "0.1.0",
-  "description": "well-net JS SDK: access friends' HTTP services or expose your own over a P2P tunnel (WebRTC direct + salt-linker WS relay)",
+  "description": "we-local JS SDK: access friends' HTTP services or expose your own over a P2P tunnel (WebRTC direct + salt-linker WS relay)",
   "type": "module",
   "main": "index.js",
   "exports": {

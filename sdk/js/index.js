@@ -1,4 +1,4 @@
-// Self-initializing ESM facade over the well-net wasm SDK.
+// Self-initializing ESM facade over the we-local wasm SDK.
 // Loads ./wellnet.wasm and ./wasm_exec.js next to this file by default; see sdk/js/README.md.
 
 const DEFAULT_WASM_URL = new URL("./wellnet.wasm", import.meta.url);
