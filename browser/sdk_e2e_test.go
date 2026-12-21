@@ -178,7 +178,7 @@ try {
       peers: { alice: cfg.peerAlice },
     });
     phase("net-connected");
-    const res = await node.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
+    const res = await node.fetch("http://echo.alice.we.localhost:8080/hello?x=1", {
       method: "POST",
       headers: { "X-Test": "from-js" },
       body: "js-body",
@@ -209,7 +209,7 @@ try {
       peers: { bob: cfg.visitorPeer },
     });
     phase("net2-connected");
-    const res2 = await visitor.fetch("http://js.bob.well.localhost/test", {
+    const res2 = await visitor.fetch("http://js.bob.we.localhost/test", {
       method: "POST",
       body: "host-body",
     });

@@ -96,13 +96,13 @@ func TestNewNodeFromConfig(t *testing.T) {
 }
 
 func TestNewNodeCustomDomain(t *testing.T) {
-	node, err := NewNode(&testConfig{domain: "we.localhost"})
+	node, err := NewNode(&testConfig{domain: "custom.localhost"})
 	if err != nil {
 		t.Fatalf("NewNode: %v", err)
 	}
 	defer func() { _ = node.Close() }()
 
-	req, err := http.NewRequest(http.MethodGet, "http://echo.alice.we.localhost/", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://echo.alice.custom.localhost/", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestNewNodeCustomDomain(t *testing.T) {
 		t.Fatalf("custom domain err = %v, want ErrUnknownFriend", err)
 	}
 
-	legacyReq, err := http.NewRequest(http.MethodGet, "http://echo.alice.well.localhost/", nil)
+	legacyReq, err := http.NewRequest(http.MethodGet, "http://echo.alice.we.localhost/", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	do := func(timeout time.Duration) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://echo.alice.well.localhost/", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://echo.alice.we.localhost/", nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}

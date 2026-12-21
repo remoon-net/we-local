@@ -192,7 +192,7 @@ browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 
 ### 逻辑主机与路由
 
-- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = well.localhost`，可通过 `sdk.Config.Domain()` 配置（空串用默认）。
+- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = we.localhost`，可通过 `sdk.Config.Domain()` 配置（空串用默认）。
 - 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 2；`<service>` 为最左标签，`<friend>` 为次左标签，其余必须匹配 domain。
 - 每个 HTTP 请求对应一条 yamux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
 
@@ -205,7 +205,7 @@ node, _ := gateway.NewNode(gateway.NodeConfig{
     Upstreams: map[string]string{"files": "127.0.0.1:9000"},
 })
 go node.ServeSession(ctx, sess)
-resp, _ := node.Do(req) // req.URL = http://grafana.alice.well.localhost/...
+resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 ```
 
 - `Node` 统一双向能力：
@@ -253,7 +253,7 @@ const node = await create({
     },
   },
 });
-const res = await node.fetch("http://api.alice.well.localhost:8080/dashboard", { method: "POST", body: "data" });
+const res = await node.fetch("http://api.alice.we.localhost:8080/dashboard", { method: "POST", body: "data" });
 await node.close();
 ```
 

@@ -124,7 +124,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 	startNode(t, node, acceptSess)
 	defer node.Close()
 
-	req, err := http.NewRequest(http.MethodPost, "http://echo.alice.well.localhost:8080/hello?x=1", strings.NewReader("payload"))
+	req, err := http.NewRequest(http.MethodPost, "http://echo.alice.we.localhost:8080/hello?x=1", strings.NewReader("payload"))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusCreated)
 	}
-	if got, want := string(body), "POST /hello?x=1 echo.alice.well.localhost:8080 payload"; got != want {
+	if got, want := string(body), "POST /hello?x=1 echo.alice.we.localhost:8080 payload"; got != want {
 		t.Fatalf("body = %q, want %q", got, want)
 	}
 	if got := resp.Header.Get("X-Echo-Header"); got != "value" {
@@ -151,7 +151,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("X-Multi = %v, want [a b]", got)
 	}
 
-	upResp, err := node.Do(mustRequest(t, http.MethodGet, "http://up.alice.well.localhost/path?q=1", nil))
+	upResp, err := node.Do(mustRequest(t, http.MethodGet, "http://up.alice.we.localhost/path?q=1", nil))
 	if err != nil {
 		t.Fatalf("Do upstream: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestClientHostHTTPRoundTrip(t *testing.T) {
 	}
 
 	large := bytes.Repeat([]byte("0123456789abcdef"), 16<<10)
-	largeResp, err := node.Do(mustRequest(t, http.MethodPost, "http://echo.alice.well.localhost/big", bytes.NewReader(large)))
+	largeResp, err := node.Do(mustRequest(t, http.MethodPost, "http://echo.alice.we.localhost/big", bytes.NewReader(large)))
 	if err != nil {
 		t.Fatalf("Do large: %v", err)
 	}
@@ -195,13 +195,13 @@ func TestClientErrors(t *testing.T) {
 	startNode(t, node, acceptSess)
 	defer node.Close()
 
-	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.bob.well.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.bob.we.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
 		t.Fatalf("unknown friend err = %v, want ErrUnknownFriend", err)
 	}
-	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.well.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.we.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
 		t.Fatalf("invalid host err = %v, want ErrInvalidHost", err)
 	}
-	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://missing.alice.well.localhost/", nil))
+	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://missing.alice.we.localhost/", nil))
 	if err != nil {
 		t.Fatalf("missing service Do: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestClientHandler(t *testing.T) {
 	defer node.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "http://localhost/via-handler", nil)
-	req.Host = "echo.alice.well.localhost:8080"
+	req.Host = "echo.alice.we.localhost:8080"
 	rec := httptest.NewRecorder()
 	node.ProxyHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -240,7 +240,7 @@ func TestClientHandler(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "http://localhost/x", nil)
-	req.Host = "echo.bob.well.localhost:8080"
+	req.Host = "echo.bob.we.localhost:8080"
 	rec = httptest.NewRecorder()
 	node.ProxyHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -249,14 +249,14 @@ func TestClientHandler(t *testing.T) {
 }
 
 func TestParseHost(t *testing.T) {
-	service, friend, err := parseHost("Echo.Alice.Well.Localhost:8080", DefaultDomain)
+	service, friend, err := parseHost("Echo.Alice.We.Localhost:8080", DefaultDomain)
 	if err != nil {
 		t.Fatalf("parseHost: %v", err)
 	}
 	if service != "echo" || friend != "alice" {
 		t.Fatalf("parseHost = %q, %q; want echo, alice", service, friend)
 	}
-	for _, host := range []string{"", "echo.well.localhost", "a.echo.alice.well.localhost", "echo.alice.example.com"} {
+	for _, host := range []string{"", "echo.we.localhost", "a.echo.alice.we.localhost", "echo.alice.example.com"} {
 		if _, _, err := parseHost(host, DefaultDomain); !errors.Is(err, ErrInvalidHost) {
 			t.Fatalf("parseHost(%q) err = %v, want ErrInvalidHost", host, err)
 		}
@@ -286,8 +286,8 @@ func TestNodeServicesFuncLive(t *testing.T) {
 	for _, want := range []string{"first", "second"} {
 		current = want
 		rec := httptest.NewRecorder()
-		req := mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil)
-		req.Host = "echo.alice.well.localhost"
+		req := mustRequest(t, http.MethodGet, "http://echo.alice.we.localhost/", nil)
+		req.Host = "echo.alice.we.localhost"
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
@@ -323,7 +323,7 @@ func TestServeSessionRemoteAddr(t *testing.T) {
 		}
 	})
 
-	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil))
+	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.alice.we.localhost/", nil))
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestNodeFriendsFuncLive(t *testing.T) {
 	friends := map[string]SessionSource{}
 	node.SetFriendsFunc(func() map[string]SessionSource { return friends })
 
-	req := mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil)
+	req := mustRequest(t, http.MethodGet, "http://echo.alice.we.localhost/", nil)
 	if _, err := node.Do(req); !errors.Is(err, ErrUnknownFriend) {
 		t.Fatalf("Do before add err = %v, want ErrUnknownFriend", err)
 	}
@@ -359,7 +359,7 @@ func TestNodeFriendsFuncLive(t *testing.T) {
 	friends = map[string]SessionSource{"alice": stubSource{}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	req = mustRequest(t, http.MethodGet, "http://echo.alice.well.localhost/", nil).WithContext(ctx)
+	req = mustRequest(t, http.MethodGet, "http://echo.alice.we.localhost/", nil).WithContext(ctx)
 	if _, err := node.Do(req); errors.Is(err, ErrUnknownFriend) {
 		t.Fatalf("Do after add err = %v, want non-unknown-friend error", err)
 	}

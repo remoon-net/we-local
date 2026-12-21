@@ -8,7 +8,7 @@
 - 找不到这些文件，或发现冲突 → 先停下来问；不要自行改验收标准。
 
 ## 项目
-- 一句话说明：好友间 P2P 网络传输层。WebRTC DataChannel 直连优先，失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换。支持浏览器端（wasm）连接，并在隧道上提供 `<service>.<friend>.well.localhost` HTTP 服务访问 SDK（Go + JS）。
+- 一句话说明：好友间 P2P 网络传输层。WebRTC DataChannel 直连优先，失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换。支持浏览器端（wasm）连接，并在隧道上提供 `<service>.<friend>.we.localhost` HTTP 服务访问 SDK（Go + JS）。
 - 技术栈：Golang 1.27（本期无 web 界面，浏览器端以 wasm + Playwright 验证连接）
 
 ## 命令（必须使用这些，不要自创）
@@ -37,7 +37,7 @@
 - 纯 Go 核心（`carrier/`、`tunnel/`）不得依赖网络 / PocketBase / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译、便于单测。
 - 会话加密沿用 Noise IK（X25519 + ChaChaPoly + BLAKE2s）；信令加密后走 ws text 帧。
 - 浏览器/Node 端：WS 载体用 `github.com/shynome/websocket`（coder/websocket 的 fork，浏览器中可用；不要再引入 coder/websocket）；WebRTC 直连与原生共用 `relay/` 的 pion/webrtc/v4 路径（pion 自带 js/wasm 实现），策略/重试/重连复用 `relay.RunDirect` / `relay.Manager`，不要在 `browser/` 或 `sdk/` 另写一套直连实现。
-- JS SDK：Go 核心编 wasm + `syscall/js`，不重写协议；统一 `create(config)` 返回 `node`（每次 create 独立 wasm 实例，Go `main` 启动即解析配置并通过 Promise 返回 node；配置解析独立放 `sdk/cmd/wellnet-wasm/config_js.go`）：`peers` 单表按关系配独立密钥（`identity`/`peerPublic`/`psk|pairingCode`，可选 `whipURLs` 出站、`transportMode` 覆盖），`device` 配置节点级 `linkURLs`/`services` 入站暴露服务（`services[name]` 支持 JS handler `(Request)=>Response|Promise<Response>` 与上游 URL 字符串，JS fetch 转发），`node.fetch(url, init?)` 出站、`node.close()` 返回 Promise。逻辑主机默认 `<service>.<friend>.well.localhost`。
+- JS SDK：Go 核心编 wasm + `syscall/js`，不重写协议；统一 `create(config)` 返回 `node`（每次 create 独立 wasm 实例，Go `main` 启动即解析配置并通过 Promise 返回 node；配置解析独立放 `sdk/cmd/wellnet-wasm/config_js.go`）：`peers` 单表按关系配独立密钥（`identity`/`peerPublic`/`psk|pairingCode`，可选 `whipURLs` 出站、`transportMode` 覆盖），`device` 配置节点级 `linkURLs`/`services` 入站暴露服务（`services[name]` 支持 JS handler `(Request)=>Response|Promise<Response>` 与上游 URL 字符串，JS fetch 转发），`node.fetch(url, init?)` 出站、`node.close()` 返回 Promise。逻辑主机默认 `<service>.<friend>.we.localhost`。
 - Go gateway 也统一为 `gateway.Node`（`NewNode(NodeConfig{Friends, Services, Upstreams})`，`Do`/`Fetch`/`ProxyHandler`/`ServeSession`/`Close`），不单独暴露 Client/Host。
 - 浏览器端到端测试：`browser/e2e_test.go`（中继→直连切换→断线重连）与 `browser/sdk_e2e_test.go`（`create` + `node.fetch()` + `device` 暴露服务）编译 wasm 并用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中运行；`browser/sdk_node_e2e_test.go` 用 Node 加载同一 wasm 验证 Node 端；需先 `npm -C browser/e2e install`。
 - 错误处理：返回带上下文的 error；包间用哨兵错误。

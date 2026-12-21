@@ -7,7 +7,7 @@
 ## 1. 目标
 好友之间建立一条可靠、多路复用的点对点隧道：优先 WebRTC DataChannel 直连，直连失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换（不丢字节、不重建上层连接）。同一套核心同时跑在 Go 进程与浏览器（wasm）。
 
-在隧道之上提供 HTTP 服务访问 SDK：通过 `<service>.<friend>.well.localhost` 形式访问好友暴露的 HTTP 服务；Go 与 JS（浏览器 wasm / Node）均可作为访问方使用 `net.fetch()`，并可暴露本地服务给好友访问。
+在隧道之上提供 HTTP 服务访问 SDK：通过 `<service>.<friend>.we.localhost` 形式访问好友暴露的 HTTP 服务；Go 与 JS（浏览器 wasm / Node）均可作为访问方使用 `net.fetch()`，并可暴露本地服务给好友访问。
 
 ## 2. 范围
 ### 做（本期 = 阶段 0 + 阶段 1）
@@ -33,7 +33,7 @@
 ### 做（阶段 4：HTTP 服务访问 SDK）
 - WebSocket 依赖切换为 `github.com/shynome/websocket`（支持浏览器 wasm）
 - Go SDK `gateway`：统一节点 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain})`）同时提供双向能力：
-  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.well.localhost`，每条 HTTP 请求开一条 yamux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
+  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 yamux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
   - 统一入口 `WellNet.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`device` 提供节点级 `linkURLs`/`services`/`transportMode` 入站，`peers[name].transportMode` 可覆盖
@@ -59,7 +59,7 @@
 - 场景 5（策略/重试）：`auto` 首轮直连失败继续走中继并在后台重试；`direct_only` 超时关闭会话；`relay_only` 不尝试直连
 - 场景 6（多 linker/恢复）：好友按优先级在多个 linker 间故障转移；直连断开且中继已关闭后 manager 自动重连重建会话
 - 场景 7（空闲/keepalive）：长时间无应用流活动会话被回收；对端失联由 keepalive 超时检测
-- 场景 8（Go/JS 访问方）：通过 `node.fetch("http://<service>.<friend>.well.localhost/...")` 或 Go `gateway.Node` 访问好友暴露的服务，GET/POST、请求头、响应头与 body 正常透传；未知 friend/service 返回错误
+- 场景 8（Go/JS 访问方）：通过 `node.fetch("http://<service>.<friend>.we.localhost/...")` 或 Go `gateway.Node` 访问好友暴露的服务，GET/POST、请求头、响应头与 body 正常透传；未知 friend/service 返回错误
 - 场景 9（JS 服务方）：JS 节点通过 `WellNet.create({device: ...})` 暴露服务（JS handler 或上游 URL），支持多个入站好友，好友经隧道访问
 
 ## 4. 验收标准（必须可验证）
@@ -75,7 +75,7 @@
 - AC-10（阶段 3）：直连断开且中继已关闭时会话结束，manager 自动经中继重连重建新 session 并重新升级直连，新 session 可传输｜验证：真实 salt-linker 集成测试
 - AC-11（阶段 3）：可配置 keepalive interval/timeout 与 idle timeout；无应用活动达到 idle 关闭（ErrIdleTimeout），keepalive 不刷新 idle，失联由 keepalive 超时检测｜验证：`go test ./tunnel/...`
 - AC-12（阶段 3）：集成测试拉起 `../salt-linker/salt-linker` 进程完成上述中继/直连/策略/故障转移/恢复验证｜验证：`go test ./relay/...`
-- AC-13（阶段 4）：Go SDK `gateway.Node` 在内存会话上完成 `<service>.<friend>.well.localhost` 解析、`Do`/`ProxyHandler` 经 yamux stream 访问 `ServeSession` 暴露的服务（GET/POST、headers、body、未知 friend/service 错误）｜验证：`go test ./gateway/...`
+- AC-13（阶段 4）：Go SDK `gateway.Node` 在内存会话上完成 `<service>.<friend>.we.localhost` 解析、`Do`/`ProxyHandler` 经 yamux stream 访问 `ServeSession` 暴露的服务（GET/POST、headers、body、未知 friend/service 错误）｜验证：`go test ./gateway/...`
 - AC-14（阶段 4）：浏览器 wasm 中 JS SDK `WellNet.create` + `node.fetch()` 访问 Go 节点 `gateway.Node.ServeSession` 暴露的服务｜验证：`go test ./browser/...`（Playwright）
 - AC-15（阶段 4）：JS SDK `WellNet.create({peers, device})` 在浏览器/Node 中暴露服务（每 peer 独立密钥、`peers[name].transportMode` 可覆盖），访客经隧道访问成功｜验证：`go test ./browser/...`（Playwright + Node）
 - AC-16（阶段 4）：WebSocket 依赖切换为 `github.com/shynome/websocket`，全量测试与 wasm 编译通过｜验证：`go test ./... && GOOS=js GOARCH=wasm go build ./...`
@@ -93,12 +93,12 @@
 - 多 linker/恢复：`relay.DeviceConfig.LinkURLs`；`relay.DialFailover`；`relay.Manager`（自动重连、按策略升级直连）
 - 记录格式：`version(1) | kind(1) | nonce(8,BE) | AEAD`；详见 `docs/design.md`
 - HTTP 服务访问（阶段 4）：
-  - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = well.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
+  - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = we.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
   - JS SDK：`WellNet.create({direct?, peers, device?})` → `{fetch(url, init?), close()}`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`transportMode`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}`、`transportMode` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
 
 ## 7. 未决问题
 - [x] 真实 salt-linker 联调：集成测试直接启动 `../salt-linker/salt-linker` 进程（临时 `--dir` + PocketBase API 创建 user/device/endpoint）
-- [x] KCP 上层 HTTP 层的范围：阶段 4 以 `<service>.<friend>.well.localhost` + `net.fetch()`/Go `gateway` 落地，每条 HTTP 请求一条 yamux stream
+- [x] KCP 上层 HTTP 层的范围：阶段 4 以 `<service>.<friend>.we.localhost` + `net.fetch()`/Go `gateway` 落地，每条 HTTP 请求一条 yamux stream
 - [x] Playwright 测试的运行方式：`go test ./browser/...` 内编译 wasm 并调用 `browser/e2e/run.mjs`（Playwright + 系统 Chromium/Chrome）

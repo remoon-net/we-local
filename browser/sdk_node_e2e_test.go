@@ -162,7 +162,7 @@ try {
       bob: cfg.hostPeer,
     },
   });
-  const res = await node.fetch("http://echo.alice.well.localhost:8080/hello?x=1", {
+  const res = await node.fetch("http://echo.alice.we.localhost:8080/hello?x=1", {
     method: "POST",
     headers: { "X-Test": "from-node" },
     body: "node-body",
@@ -175,14 +175,14 @@ try {
     direct: { policy: "relay_only" },
     peers: { bob: cfg.visitorPeer },
   });
-  const res2 = await visitor.fetch("http://js.bob.well.localhost/test", {
+  const res2 = await visitor.fetch("http://js.bob.we.localhost/test", {
     method: "POST",
     body: "node-host-body",
   });
   out.hostStatus = res2.status;
   out.hostHeader = res2.headers.get("x-js") || "";
   out.hostText = await res2.text();
-  const res3 = await visitor.fetch("http://up.bob.well.localhost/path?q=1");
+  const res3 = await visitor.fetch("http://up.bob.we.localhost/path?q=1");
   out.upStatus = res3.status;
   out.upHeader = res3.headers.get("x-upstream") || "";
   out.upText = await res3.text();

@@ -8,7 +8,7 @@ import (
 )
 
 // DefaultDomain is the logical suffix used in <service>.<friend>.<domain>.
-const DefaultDomain = "well.localhost"
+const DefaultDomain = "we.localhost"
 
 var (
 	// ErrInvalidHost reports a host that does not match <service>.<friend>.<domain>.
