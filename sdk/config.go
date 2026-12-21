@@ -8,10 +8,14 @@ import (
 	"time"
 
 	"remoon.net/we-local/relay"
+	"remoon.net/we-local/tunnel"
 )
 
 // DefaultPeerIP is used when PeerConfig.IP is empty.
 const DefaultPeerIP = "127.0.0.2"
+
+// MaxPingInterval is the maximum allowed PeerConfig.PingInterval.
+const MaxPingInterval = 120 * time.Second
 
 // PeerConfig configures one friend relationship. TransportMode overrides the
 // device transport mode when non-zero. IP is the source address exposed to
@@ -23,6 +27,9 @@ type PeerConfig struct {
 	Name    string
 	IP      string
 	Pairing bool
+	// PingInterval triggers an on-demand connection and sends a tunnel-level
+	// ping to keep an active session alive. Zero disables the periodic ping.
+	PingInterval time.Duration
 	relay.ManagerConfig
 	TransportMode uint8
 }
@@ -37,6 +44,9 @@ func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
 	if peer.Pairing && peer.Dial.PairingCode == "" {
 		return PeerConfig{}, fmt.Errorf("welocal: pairing peer %q requires pairing code", peer.Name)
 	}
+	if peer.PingInterval < 0 || peer.PingInterval > MaxPingInterval {
+		return PeerConfig{}, fmt.Errorf("welocal: peer %q ping interval must be between 0 and %s", peer.Name, MaxPingInterval)
+	}
 	return peer, nil
 }
 
@@ -46,6 +56,7 @@ type DeviceConfig struct {
 	TransportMode    uint8
 	HandshakeTimeout time.Duration
 	Direct           relay.DirectConfig
+	Session          tunnel.SessionConfig
 	Services         map[string]http.Handler
 }
 
@@ -55,6 +66,7 @@ type DeviceOptions struct {
 	TransportMode    uint8
 	HandshakeTimeout time.Duration
 	Direct           relay.DirectConfig
+	Session          tunnel.SessionConfig
 	BackoffMin       time.Duration
 	BackoffMax       time.Duration
 }

@@ -86,7 +86,7 @@ await node.close();
 
 ## 快速开始（Go SDK）
 
-Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，入站 `ServeSession`），或用 `sdk.NewNode` 组合 `relay.Manager`、设备接入与 `gateway.Node` 构成完整节点，并按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs`、`AddService` 等做命令式变更。连接状态可通过 `sdk.Node.PeerStatus(name)` / `PeerStatuses()` 查询（返回连接方向、`relay`/`direct` 传输与会话 ID）。
+Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，入站 `ServeSession`），或用 `sdk.NewNode` 组合 `relay.Manager`、设备接入与 `gateway.Node` 构成完整节点，并按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs`、`AddService` 等做命令式变更。连接状态可通过 `sdk.Node.PeerStatus(name)` / `PeerStatuses()` 查询（返回连接方向、`relay`/`direct` 传输与会话 ID）。`relay.ManagerConfig.OnDemand` 可启用按需连接：仅在 `Session` 等待时拨号，会话结束后不自动重连。`PeerConfig.PingInterval` 可设置定时 ping（触发按需连接并发送隧道级 yamux ping 刷新空闲计时），同时支持在 we-local 的 JS SDK 中通过 `peers[name].onDemand` / `peers[name].pingInterval` 配置，供浏览器端按需主动发起连接并保活。`DeviceConfig` / `DeviceOptions` 的 `Session` 字段及拨号配置的 `Dial.Session` 可传入 `tunnel.SessionConfig` 控制会话空闲超时。
 
 ## 开发
 

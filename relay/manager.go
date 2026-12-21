@@ -20,6 +20,7 @@ var ErrManagerClosed = errors.New("relay: manager closed")
 // ManagerStatus describes the current outbound session of a Manager.
 type ManagerStatus struct {
 	Connected     bool
+	Connecting    bool
 	Direct        bool
 	TransportMode uint8
 	SessionID     string
@@ -35,6 +36,9 @@ type ManagerConfig struct {
 	Direct DirectConfig
 	// Offerer selects which side sends the WebRTC offer for this peer.
 	Offerer bool
+	// OnDemand starts dialing only while Session callers are waiting and stops
+	// reconnecting after the current session ends.
+	OnDemand bool
 	// ReconnectMin and ReconnectMax bound the reconnect backoff.
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
@@ -51,6 +55,8 @@ type Manager struct {
 	ready     chan struct{}
 	closed    bool
 	runCancel context.CancelFunc
+	waiters   int
+	demandCh  chan struct{}
 
 	closeOnce sync.Once
 	closeCh   chan struct{}
@@ -80,9 +86,10 @@ func newManager(cfg func() (ManagerConfig, error)) (*Manager, error) {
 		return nil, errors.New("relay: manager requires at least one whip url")
 	}
 	return &Manager{
-		config:  cfg,
-		ready:   make(chan struct{}),
-		closeCh: make(chan struct{}),
+		config:   cfg,
+		ready:    make(chan struct{}),
+		demandCh: make(chan struct{}, 1),
+		closeCh:  make(chan struct{}),
 	}, nil
 }
 
@@ -122,6 +129,9 @@ func (m *Manager) Run(ctx context.Context) error {
 			backoff = nextBackoff(backoff, maxBackoff)
 			continue
 		}
+		if cfg.OnDemand && !m.waitForDemand(runCtx) {
+			return m.exitErr(runCtx.Err())
+		}
 		minBackoff, maxBackoff = reconnectBounds(cfg)
 		if backoff < minBackoff {
 			backoff = minBackoff
@@ -134,6 +144,10 @@ func (m *Manager) Run(ctx context.Context) error {
 		if err != nil {
 			if runCtx.Err() != nil {
 				return m.exitErr(runCtx.Err())
+			}
+			if cfg.OnDemand && !m.hasWaiters() {
+				backoff = minBackoff
+				continue
 			}
 			if !m.wait(runCtx, backoff) {
 				return m.exitErr(runCtx.Err())
@@ -168,6 +182,10 @@ func (m *Manager) Run(ctx context.Context) error {
 		if runCtx.Err() != nil {
 			return m.exitErr(runCtx.Err())
 		}
+		if cfg.OnDemand {
+			backoff = minBackoff
+			continue
+		}
 		if time.Since(started) >= maxBackoff {
 			backoff = minBackoff
 		}
@@ -176,6 +194,56 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 		backoff = nextBackoff(backoff, maxBackoff)
 	}
+}
+
+func (m *Manager) waitForDemand(ctx context.Context) bool {
+	for {
+		m.mu.Lock()
+		closed := m.closed
+		waiters := m.waiters
+		m.mu.Unlock()
+		if closed {
+			return false
+		}
+		if waiters > 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-m.closeCh:
+			return false
+		case <-m.demandCh:
+		}
+	}
+}
+
+func (m *Manager) hasWaiters() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.waiters > 0
+}
+
+func (m *Manager) beginWait() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false
+	}
+	m.waiters++
+	select {
+	case m.demandCh <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (m *Manager) endWait() {
+	m.mu.Lock()
+	if m.waiters > 0 {
+		m.waiters--
+	}
+	m.mu.Unlock()
 }
 
 const directShutdownWait = 5 * time.Second
@@ -254,26 +322,38 @@ func (m *Manager) isClosed() bool {
 func (m *Manager) Status() ManagerStatus {
 	m.mu.Lock()
 	sess := m.current
+	waiters := m.waiters
 	m.mu.Unlock()
-	if sess == nil {
-		return ManagerStatus{}
+	if sess != nil {
+		active := true
+		select {
+		case <-sess.Done():
+			active = false
+		default:
+		}
+		if active {
+			return ManagerStatus{
+				Connected:     true,
+				Direct:        sess.DirectActive(),
+				TransportMode: sess.TransportMode(),
+				SessionID:     sess.ID(),
+			}
+		}
 	}
-	select {
-	case <-sess.Done():
-		return ManagerStatus{}
-	default:
+	if waiters > 0 {
+		return ManagerStatus{Connecting: true}
 	}
-	return ManagerStatus{
-		Connected:     true,
-		Direct:        sess.DirectActive(),
-		TransportMode: sess.TransportMode(),
-		SessionID:     sess.ID(),
-	}
+	return ManagerStatus{}
 }
 
 // Session returns the current live session, waiting until one is available or
-// ctx is done. After a disconnect it returns the newly rebuilt session.
+// ctx is done. After a disconnect it returns the newly rebuilt session. Calls
+// waiting for a session count as demand when ManagerConfig.OnDemand is set.
 func (m *Manager) Session(ctx context.Context) (*tunnel.Session, error) {
+	if !m.beginWait() {
+		return nil, ErrManagerClosed
+	}
+	defer m.endWait()
 	for {
 		m.mu.Lock()
 		closed := m.closed

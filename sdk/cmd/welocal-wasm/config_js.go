@@ -318,6 +318,24 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 		}
 		offerer = of.Bool()
 	}
+	onDemand := false
+	if od := v.Get("onDemand"); !od.IsUndefined() && !od.IsNull() {
+		if od.Type() != js.TypeBoolean {
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q onDemand must be a boolean", name)
+		}
+		onDemand = od.Bool()
+	}
+	pingInterval := time.Duration(0)
+	if pv := v.Get("pingInterval"); !pv.IsUndefined() && !pv.IsNull() {
+		if pv.Type() != js.TypeNumber {
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q pingInterval must be a number of seconds", name)
+		}
+		seconds := pv.Float()
+		if seconds < 0 || seconds > 120 {
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q pingInterval must be between 0 and 120 seconds", name)
+		}
+		pingInterval = time.Duration(seconds * float64(time.Second))
+	}
 	reconnectMin, err := parseDurationMillis(v.Get("reconnectMin"), "peers."+name+".reconnectMin", 0)
 	if err != nil {
 		return sdk.PeerConfig{}, err
@@ -340,9 +358,11 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 			},
 			Direct:       direct,
 			Offerer:      offerer,
+			OnDemand:     onDemand,
 			ReconnectMin: reconnectMin,
 			ReconnectMax: reconnectMax,
 		},
+		PingInterval:  pingInterval,
 		TransportMode: transportMode,
 	}, nil
 }

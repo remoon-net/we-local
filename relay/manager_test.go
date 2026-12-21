@@ -154,6 +154,155 @@ func TestManagerReconnectsAfterDirectDrop(t *testing.T) {
 	}
 }
 
+func TestManagerOnDemandConnectsOnSession(t *testing.T) {
+	m := newMockLinker(t)
+	hostID, visitorID := deviceTestIdentities(t)
+	deviceCtx, deviceCancel := context.WithCancel(context.Background())
+	defer deviceCancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeDevice(deviceCtx, DeviceConfig{
+			LinkURL: m.wsURL + "/api/salt/link/ep1/token-ep1",
+			Handler: func(hctx context.Context, c carrier.Carrier) {
+				sess, err := tunnel.Accept(hctx, c, tunnel.AcceptConfig{
+					Identity:         hostID,
+					PeerPublic:       visitorID.Public,
+					PairingCode:      "123456",
+					TransportMode:    tunnel.TransportRelay,
+					HandshakeTimeout: 3 * time.Second,
+					Session:          tunnel.SessionConfig{IdleTimeout: -1},
+				})
+				if err != nil {
+					return
+				}
+				defer sess.Close()
+				<-sess.Done()
+			},
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		})
+	}()
+	m.waitLink(t, "ep1", 2*time.Second)
+
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{m.wsURL + "/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitorID,
+			PeerPublic:       hostID.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 3 * time.Second,
+			Session:          tunnel.SessionConfig{IdleTimeout: -1},
+		},
+		Direct:       DirectConfig{Policy: PolicyRelayOnly},
+		Offerer:      true,
+		OnDemand:     true,
+		ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	managerCtx, managerCancel := context.WithCancel(context.Background())
+	defer managerCancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- mgr.Run(managerCtx) }()
+
+	time.Sleep(150 * time.Millisecond)
+	if status := mgr.Status(); status.Connected || status.Connecting {
+		t.Fatalf("idle manager status = %+v, want disconnected", status)
+	}
+
+	sessCtx, sessCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	sess, err := mgr.Session(sessCtx)
+	sessCancel()
+	if err != nil {
+		t.Fatalf("manager.Session: %v", err)
+	}
+	if status := mgr.Status(); !status.Connected || status.Direct || status.SessionID != sess.ID() {
+		t.Fatalf("connected manager status = %+v, want relay session %s", status, sess.ID())
+	}
+
+	_ = sess.Close()
+	waitForCondition(t, 3*time.Second, func() bool {
+		status := mgr.Status()
+		return !status.Connected && !status.Connecting
+	}, "manager did not return to idle after session close")
+	time.Sleep(150 * time.Millisecond)
+	if status := mgr.Status(); status.Connected || status.Connecting {
+		t.Fatalf("manager reconnected without demand: %+v", status)
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Manager.Close: %v", err)
+	}
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Manager.Run err = %v, want nil after Close", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manager.Run did not stop after Close")
+	}
+	deviceCancel()
+	select {
+	case err := <-serveDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeDevice err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeDevice did not stop after cancel")
+	}
+}
+
+func TestManagerOnDemandStatusConnecting(t *testing.T) {
+	host, visitor := deviceTestIdentities(t)
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{"ws://127.0.0.1:1/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitor,
+			PeerPublic:       host.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 100 * time.Millisecond,
+		},
+		Direct:       DirectConfig{Policy: PolicyRelayOnly},
+		OnDemand:     true,
+		ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- mgr.Run(ctx) }()
+	defer func() {
+		_ = mgr.Close()
+		<-runDone
+	}()
+
+	if status := mgr.Status(); status.Connected || status.Connecting {
+		t.Fatalf("idle manager status = %+v, want disconnected", status)
+	}
+	sessCtx, sessCancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer sessCancel()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Session(sessCtx)
+		errCh <- err
+	}()
+	waitForCondition(t, 2*time.Second, func() bool {
+		return mgr.Status().Connecting
+	}, "manager did not report connecting")
+	if err := <-errCh; err == nil {
+		t.Fatal("Session succeeded for unreachable linker")
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		status := mgr.Status()
+		return !status.Connected && !status.Connecting
+	}, "manager did not stop connecting after waiter timed out")
+}
+
 func TestManagerRunReturnsOnContextCancel(t *testing.T) {
 	host, visitor := deviceTestIdentities(t)
 	mgr, err := NewManager(ManagerConfig{

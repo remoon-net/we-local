@@ -55,6 +55,8 @@ const node = await create({
       // pairingCode: "123456",   // 首次配对时使用
       whipURLs: ["wss://linker.example/api/salt/whip/ep1"], // 有则主动拨号（出站）
       offerer: true,              // 可选，默认 true
+      // onDemand: true,          // 可选，仅在 fetch 时按需建立连接
+      // pingInterval: 25,        // 可选，隧道级定时 ping 间隔（秒，0-120），主动保活/按需连接
     },
     bob: {
       identity: { private: "<hex>", public: "<hex>" },
@@ -113,6 +115,8 @@ await node.close();
 | `transportMode` | `string \| number` | `device.transportMode` | 可选，覆盖该 peer 的入站 `transportMode` |
 | `direct` | `DirectConfig` | 节点 `direct` | 该 peer 出站直连策略与重试 |
 | `offerer` | `boolean` | `true` | 出站是否发起 WebRTC offer；服务方始终为 `false` |
+| `onDemand` | `boolean` | `false` | 按需连接：仅在 `fetch` 等待会话时拨号，会话结束后不自动重连 |
+| `pingInterval` | `number` | `0` | 定时 ping 间隔（秒，0-120，0 关闭）：按间隔确保会话并发送隧道级 ping，触发按需连接并保持会话活跃 |
 | `handshakeTimeout` | `number` | `10000` | 出站握手超时（毫秒） |
 | `reconnectMin` / `reconnectMax` | `number` | Manager 默认 1s / 30s | 出站重连退避（毫秒） |
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"remoon.net/we-local/carrier"
 	"remoon.net/we-local/gateway"
@@ -19,6 +20,13 @@ type linkWorker struct {
 	cancel context.CancelFunc
 }
 
+type pingWorker struct {
+	cancel   context.CancelFunc
+	interval time.Duration
+}
+
+const peerPingTimeout = 10 * time.Second
+
 const (
 	PeerTransportRelay  = "relay"
 	PeerTransportDirect = "direct"
@@ -26,12 +34,13 @@ const (
 
 // PeerStatus describes the current tunnel connection state of one peer.
 type PeerStatus struct {
-	Name      string
-	Connected bool
-	Transport string
-	Outbound  bool
-	Inbound   bool
-	SessionID string
+	Name       string
+	Connected  bool
+	Connecting bool
+	Transport  string
+	Outbound   bool
+	Inbound    bool
+	SessionID  string
 }
 
 // Node is a running we-local node built from a Config. NewNode consumes Config
@@ -56,6 +65,7 @@ type Node struct {
 	device   DeviceOptions
 	services map[string]http.Handler
 	links    map[string]*linkWorker
+	pings    map[string]*pingWorker
 	inbound  map[*tunnel.Session]string
 
 	wg        sync.WaitGroup
@@ -114,6 +124,7 @@ func NewNode(cfg Config) (*Node, error) {
 		device:        deviceOpts,
 		services:      services,
 		links:         make(map[string]*linkWorker),
+		pings:         make(map[string]*pingWorker),
 		inbound:       make(map[*tunnel.Session]string),
 	}
 	gw.SetFriendsFunc(n.friendSources)
@@ -124,6 +135,7 @@ func NewNode(cfg Config) (*Node, error) {
 		if len(peer.WhipURLs) > 0 {
 			n.startManagerLocked(name)
 		}
+		n.syncPingLocked(name, peer)
 	}
 	for _, linkURL := range initialLinks {
 		n.startLinkLocked(linkURL)
@@ -219,8 +231,10 @@ func (n *Node) PeerStatus(name string) (PeerStatus, bool) {
 	}
 	n.mu.Unlock()
 
+	outboundConnecting := false
 	if mgr != nil {
-		if ms := mgr.Status(); ms.Connected {
+		ms := mgr.Status()
+		if ms.Connected {
 			status.Connected = true
 			status.Outbound = true
 			status.SessionID = ms.SessionID
@@ -229,6 +243,8 @@ func (n *Node) PeerStatus(name string) (PeerStatus, bool) {
 			} else {
 				status.Transport = PeerTransportRelay
 			}
+		} else if ms.Connecting {
+			outboundConnecting = true
 		}
 	}
 	for _, sess := range inbound {
@@ -247,6 +263,9 @@ func (n *Node) PeerStatus(name string) (PeerStatus, bool) {
 		if status.SessionID == "" {
 			status.SessionID = sess.ID()
 		}
+	}
+	if !status.Connected {
+		status.Connecting = outboundConnecting
 	}
 	return status, true
 }
@@ -279,6 +298,62 @@ func sessionActive(sess *tunnel.Session) bool {
 	default:
 		return true
 	}
+}
+
+func (n *Node) syncPingLocked(name string, peer PeerConfig) {
+	interval := peer.PingInterval
+	worker := n.pings[name]
+	if worker != nil {
+		if interval > 0 && len(peer.WhipURLs) > 0 && worker.interval == interval {
+			return
+		}
+		worker.cancel()
+		delete(n.pings, name)
+	}
+	if interval <= 0 || len(peer.WhipURLs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(n.ctx)
+	n.pings[name] = &pingWorker{cancel: cancel, interval: interval}
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		n.runPeerPing(ctx, name, interval)
+	}()
+}
+
+func (n *Node) runPeerPing(ctx context.Context, name string, interval time.Duration) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			n.pingPeer(ctx, name, interval)
+			timer.Reset(interval)
+		}
+	}
+}
+
+func (n *Node) pingPeer(ctx context.Context, name string, interval time.Duration) {
+	n.mu.Lock()
+	mgr := n.managers[name]
+	n.mu.Unlock()
+	if mgr == nil {
+		return
+	}
+	timeout := interval
+	if timeout <= 0 || timeout > peerPingTimeout {
+		timeout = peerPingTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	sess, err := mgr.Session(reqCtx)
+	if err != nil {
+		return
+	}
+	_ = sess.Ping(reqCtx)
 }
 
 func (n *Node) startManagerLocked(name string) {
@@ -333,6 +408,7 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 	if len(peer.WhipURLs) > 0 {
 		n.startManagerLocked(peer.Name)
 	}
+	n.syncPingLocked(peer.Name, peer)
 	return nil
 }
 
@@ -363,12 +439,11 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 	n.peersMu.Unlock()
 	if len(peer.WhipURLs) > 0 {
 		n.startManagerLocked(peer.Name)
-		return nil
-	}
-	if mgr := n.managers[peer.Name]; mgr != nil {
+	} else if mgr := n.managers[peer.Name]; mgr != nil {
 		delete(n.managers, peer.Name)
 		_ = mgr.Close()
 	}
+	n.syncPingLocked(peer.Name, peer)
 	return nil
 }
 
@@ -385,6 +460,10 @@ func (n *Node) RemovePeer(name string) error {
 	n.peersMu.Unlock()
 	mgr := n.managers[name]
 	delete(n.managers, name)
+	if worker := n.pings[name]; worker != nil {
+		worker.cancel()
+		delete(n.pings, name)
+	}
 	var sessions []*tunnel.Session
 	for sess, peerName := range n.inbound {
 		if peerName == name {
@@ -610,6 +689,7 @@ func deviceOptionsFrom(dev DeviceConfig) DeviceOptions {
 		TransportMode:    dev.TransportMode,
 		HandshakeTimeout: dev.HandshakeTimeout,
 		Direct:           dev.Direct,
+		Session:          dev.Session,
 		BackoffMin:       dev.BackoffMin,
 		BackoffMax:       dev.BackoffMax,
 	}
@@ -623,6 +703,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 		TransportMode:    opts.TransportMode,
 		HandshakeTimeout: opts.HandshakeTimeout,
 		Direct:           opts.Direct,
+		Session:          opts.Session,
 	}
 	accept, matched, err := acceptConfigFor(dev, n.currentPeers())
 	if err != nil {

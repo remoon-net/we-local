@@ -103,6 +103,7 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 	return tunnel.AcceptConfig{
 		TransportMode:    dev.TransportMode,
 		HandshakeTimeout: dev.HandshakeTimeout,
+		Session:          dev.Session,
 		Resolve:          resolve,
 	}, matched, nil
 }
