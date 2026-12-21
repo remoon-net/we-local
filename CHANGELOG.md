@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0] - 2026-12-21
+
+- 变更: 模块路径改为 `remoon.net/we-local`
+- 变更: 默认逻辑域名改为 `we.localhost`
+- 变更: 统一项目标识为 `we-local` / `welocal`（协议 prologue 与派生标签、DataChannel label、whip subprotocol `welocal-v1`、wasm 入口 `sdk/cmd/welocal-wasm` 与产物 `welocal.wasm` 等）
+- 添加: `sdk` 支持自定义 `domain` 配置与配对模式
+- 添加: JS SDK 支持 `domain` 配置，发布 npm 包 `@remoon.net/we-local`（别名包 `we-local`）
+- 添加: README 与 JS SDK 文档
+- 修复: 传输模式为 0 时拒绝连接并告警
+
 ## [0.1.0] - 2026-12-18
 
 首个版本：好友间 P2P 隧道与 HTTP 服务访问 SDK。
