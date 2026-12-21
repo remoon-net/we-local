@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-f2f/carrier"
+	"remoon.net/we-local/carrier"
 )
 
 type handshakeOutcome struct {

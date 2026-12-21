@@ -13,8 +13,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"remoon.net/well-f2f/carrier"
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/carrier"
+	"remoon.net/we-local/tunnel"
 )
 
 const (

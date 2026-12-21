@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/tunnel"
 )
 
 const (

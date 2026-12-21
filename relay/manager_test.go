@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-f2f/carrier"
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/carrier"
+	"remoon.net/we-local/tunnel"
 )
 
 func TestManagerReconnectsAfterDirectDrop(t *testing.T) {

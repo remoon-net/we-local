@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/shynome/websocket"
 
-	"remoon.net/well-f2f/carrier"
+	"remoon.net/we-local/carrier"
 )
 
 const (

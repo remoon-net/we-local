@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/tunnel"
 )
 
 type matchedPeer struct {

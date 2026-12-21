@@ -18,8 +18,8 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/shynome/websocket"
 
-	"remoon.net/well-f2f/carrier"
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/carrier"
+	"remoon.net/we-local/tunnel"
 )
 
 // mockLinker mirrors the parts of salt-linker this package relies on: the

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"remoon.net/well-f2f/carrier"
-	"remoon.net/well-f2f/gateway"
-	"remoon.net/well-f2f/relay"
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/carrier"
+	"remoon.net/we-local/gateway"
+	"remoon.net/we-local/relay"
+	"remoon.net/we-local/tunnel"
 )
 
 type testConfig struct {

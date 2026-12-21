@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/http"
 
-	"remoon.net/well-f2f/tunnel"
+	"remoon.net/we-local/tunnel"
 )
 
 // NodeConfig configures one gateway node. A node may serve friends (Services /
