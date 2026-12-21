@@ -13,5 +13,8 @@
     "wasm_exec.js",
     "README.md"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  }
 }

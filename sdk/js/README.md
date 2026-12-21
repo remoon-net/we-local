@@ -23,7 +23,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 `sdk/js/index.js` 自动加载同目录的 `wellnet.wasm` 和 `wasm_exec.js`（与 `well-jsnet` 类似：配置传给 Go，由 Go `main` 解析并返回 `result` Promise）：
 
 ```js
-// 作为 npm 包使用（包名 @remoon.net/we-local，`npm i @remoon.net/we-local`）：
+// 作为 npm 包使用（`npm i @remoon.net/we-local`，或别名 `npm i we-local`）：
 import { create } from "@remoon.net/we-local";
 
 // 或从仓库直接引用：
