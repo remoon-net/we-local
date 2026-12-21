@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2] - 2026-12-21
+
+- 添加: `relay.ManagerConfig.OnDemand` 按需连接模式
+- 添加: `sdk.PeerConfig.PingInterval`（0-120s）定时 ping，触发按需连接并发送隧道级 yamux ping 刷新空闲计时
+- 添加: `DeviceConfig` / `DeviceOptions` 支持 `SessionConfig`，`tunnel.Session.Ping()` 支持隧道级 ping
+- 添加: JS SDK 支持 `onDemand` / `pingInterval` 配置
+
 ## [0.2.1] - 2026-12-21
 
 - 添加: `relay.Manager.Status()` 与 `sdk.Node.PeerStatus()` / `PeerStatuses()` 连接状态查询（连接方向、`relay`/`direct` 传输与会话 ID）
