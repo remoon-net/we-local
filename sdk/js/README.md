@@ -91,6 +91,7 @@ await node.close();
 
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
+| `domain` | `string` | `well.localhost` | 逻辑主机后缀（如 `we.localhost`） |
 | `direct` | `DirectConfig` | 浏览器 `auto` / Node `relay_only` | 默认直连配置；`peers[name].direct` / `device.direct` 可覆盖 |
 | `peers` | `Record<string, PeerConfig>` | — | 必填，每个 peer 关系一份配置 |
 | `device` | `DeviceConfig` | — | 可选，节点级入站监听与服务配置 |
@@ -131,7 +132,7 @@ await node.close();
 ### URL 规则
 
 - Host 格式必须为 `<service>.<friend>.<domain>`，标签数 = domain 标签数 + 2。
-- 逻辑主机后缀固定为 `well.localhost`。
+- 逻辑主机后缀由 `create({ domain })` 配置，默认 `well.localhost`。
 - `<service>` 为最左标签，`<friend>` 为次左标签，大小写不敏感，端口/末尾点会被忽略。
 - 例：`http://grafana.alice.well.localhost:8080/api` → service=`grafana`，friend=`alice`。
 - `node.fetch` 只接受 `http` scheme；未知 friend 或非法 host 会 reject；服务方未配置该 service 返回 `404`。

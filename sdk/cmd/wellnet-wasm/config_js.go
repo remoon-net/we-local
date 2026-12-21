@@ -16,12 +16,13 @@ import (
 )
 
 type jsConfig struct {
+	domain string
 	direct relay.DirectConfig
 	peers  []sdk.PeerConfig
 	device *sdk.DeviceConfig
 }
 
-func (c *jsConfig) Domain() string                    { return "" }
+func (c *jsConfig) Domain() string                    { return c.domain }
 func (c *jsConfig) Direct() relay.DirectConfig        { return c.direct }
 func (c *jsConfig) Peers() []sdk.PeerConfig           { return c.peers }
 func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.device != nil }
@@ -29,6 +30,13 @@ func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.devic
 func parseConfig(cfg js.Value) (*jsConfig, error) {
 	if cfg.IsUndefined() || cfg.IsNull() || cfg.Type() != js.TypeObject {
 		return nil, errors.New("wellnet: create config object is required")
+	}
+	domain := ""
+	if dv := cfg.Get("domain"); !dv.IsUndefined() && !dv.IsNull() {
+		if dv.Type() != js.TypeString {
+			return nil, errors.New("wellnet: domain must be a string")
+		}
+		domain = dv.String()
 	}
 	defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
 	if err != nil {
@@ -57,7 +65,7 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 			return nil, errors.New("wellnet: create requires device or at least one peer with whipURLs")
 		}
 	}
-	return &jsConfig{direct: defaultDirect, peers: peers, device: device}, nil
+	return &jsConfig{domain: domain, direct: defaultDirect, peers: peers, device: device}, nil
 }
 
 func decodeHex(v js.Value, field string) ([]byte, error) {
