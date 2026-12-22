@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.4] - 2026-12-22
+
+- 添加: 设备侧 linker 支持反向 SSH 隧道（`ssh://user:pass@sshd.host:22/80/127.0.0.1`）
+- 变更: wasm（浏览器/Node）不支持 `ssh://` link URL，配置解析时忽略并输出 `console.warn`
+
 ## [0.2.3] - 2026-12-22
 
 - 移除: 定时 ping 相关接口（`PeerConfig.PingInterval`、`tunnel.Session.Ping`、JS SDK `pingInterval`）；保留 `OnDemand` 按需连接与会话空闲超时配置
