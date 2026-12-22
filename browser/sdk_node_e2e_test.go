@@ -112,10 +112,9 @@ func TestSDKNodeFetchAndListen(t *testing.T) {
 			"reconnectMax": 100,
 		},
 		"hostPeer": map[string]any{
-			"identity":      map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
-			"peerPublic":    hex.EncodeToString(jsVisitorID.Public),
-			"pairingCode":   "123456",
-			"transportMode": "relay",
+			"identity":    map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
+			"peerPublic":  hex.EncodeToString(jsVisitorID.Public),
+			"pairingCode": "123456",
 		},
 		"visitorPeer": map[string]any{
 			"identity":     map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
@@ -126,10 +125,9 @@ func TestSDKNodeFetchAndListen(t *testing.T) {
 			"reconnectMax": 100,
 		},
 		"device": map[string]any{
-			"linkURLs":      []string{m.wsURL + "/api/salt/link/ep-node/token-ep-node"},
-			"transportMode": "direct",
-			"backoffMin":    20,
-			"backoffMax":    50,
+			"linkURLs":   []string{m.wsURL + "/api/salt/link/ep-node/token-ep-node"},
+			"backoffMin": 20,
+			"backoffMax": 50,
 		},
 		"upstreamURL": backend.URL,
 	}
@@ -146,7 +144,8 @@ const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
 const out = { ok: false };
 try {
   const node = await create({
-    direct: { policy: "relay_only" },
+    profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    defaultProfile: "relayOnly",
     device: {
       ...cfg.device,
       services: {
@@ -172,7 +171,8 @@ try {
   out.fetchText = await res.text();
 
   const visitor = await create({
-    direct: { policy: "relay_only" },
+    profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    defaultProfile: "relayOnly",
     peers: { bob: cfg.visitorPeer },
   });
   const res2 = await visitor.fetch("http://js.bob.we.localhost/test", {

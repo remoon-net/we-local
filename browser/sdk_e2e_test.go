@@ -129,10 +129,9 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 			"reconnectMax": 100,
 		},
 		"hostPeer": map[string]any{
-			"identity":      map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
-			"peerPublic":    hex.EncodeToString(jsVisitorID.Public),
-			"pairingCode":   "123456",
-			"transportMode": "relay",
+			"identity":    map[string]string{"private": hex.EncodeToString(jsHostID.Private), "public": hex.EncodeToString(jsHostID.Public)},
+			"peerPublic":  hex.EncodeToString(jsVisitorID.Public),
+			"pairingCode": "123456",
 		},
 		"visitorPeer": map[string]any{
 			"identity":     map[string]string{"private": hex.EncodeToString(jsVisitorID.Private), "public": hex.EncodeToString(jsVisitorID.Public)},
@@ -147,9 +146,8 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 				m.wsURL + "/api/salt/link/ep-js/token-ep-js",
 				"ssh://user:pass@127.0.0.1:22/80/127.0.0.1",
 			},
-			"transportMode": "direct",
-			"backoffMin":    20,
-			"backoffMax":    50,
+			"backoffMin": 20,
+			"backoffMax": 50,
 		},
 	}
 	cfgJSON, err := json.Marshal(pageConfig)
@@ -177,7 +175,8 @@ try {
     const cfg = window.__welocalConfig;
     phase("wasm-loading");
     const node = await create({
-      direct: { policy: "relay_only" },
+      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    defaultProfile: "relayOnly",
       peers: { alice: cfg.peerAlice },
     });
     phase("net-connected");
@@ -194,7 +193,8 @@ try {
     phase("net-closed");
 
     const host = await create({
-      direct: { policy: "relay_only" },
+      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    defaultProfile: "relayOnly",
       device: {
         ...cfg.device,
         services: {
@@ -208,7 +208,8 @@ try {
     });
     phase("listen-started");
     const visitor = await create({
-      direct: { policy: "relay_only" },
+      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    defaultProfile: "relayOnly",
       peers: { bob: cfg.visitorPeer },
     });
     phase("net2-connected");

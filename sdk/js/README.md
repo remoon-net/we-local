@@ -37,13 +37,17 @@ const node = await create({ /* ... */ });
 - 浏览器直接 `import`：需正确 MIME（`.wasm` 为 `application/wasm`，`.js` 为 JavaScript）；不支持 `compileStreaming` 或 MIME 不对时自动回退到 `arrayBuffer`。
 - Node.js 22+（已在 Node 24 验证）直接 `import` 即可，`index.js` 会自动补齐 `fs`/`path` 等 wasm 运行时所需全局；无需手动 `eval(wasm_exec.js)` 或实例化 wasm。
 
-Node 没有 `RTCPeerConnection`。`direct.policy` 未显式指定时，JS SDK 在 Node 中默认使用 `relay_only`，在浏览器中默认使用 `auto`。
+Node 没有 `RTCPeerConnection`。profile 的 `direct.policy` 未显式指定时，JS SDK 在 Node 中默认使用 `relay_only`，在浏览器中默认使用 `auto`。
 
 ## 统一节点：`create(config)`
 
 ```js
 const node = await create({
-  direct: { policy: "auto" }, // 节点默认直连策略，可被 peer/device 覆盖
+  profiles: {
+    default: { direct: { policy: "auto" }, transportMode: "relay+direct" },
+    relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" },
+  },
+  defaultProfile: "default",
 
   // 每个 peer 关系各自的密钥与凭证
   peers: {
@@ -61,7 +65,7 @@ const node = await create({
       identity: { private: "<hex>", public: "<hex>" },
       peerPublic: "<bob 的公钥 hex>",
       pairingCode: "123456",
-      transportMode: "relay",     // 可选，覆盖 device.transportMode（入站生效）
+      profile: "relayOnly",       // 可选，缺省使用 defaultProfile
       // 无 whipURLs：只接受 bob 入站
     },
   },
@@ -73,7 +77,6 @@ const node = await create({
       api: async (req) => new Response("hi " + await req.text()),
       web: "http://127.0.0.1:3000",
     },
-    transportMode: "relay+direct",
   },
 });
 
@@ -97,9 +100,17 @@ await node.close();
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `domain` | `string` | `we.localhost` | 逻辑主机后缀（如 `local.test`） |
-| `direct` | `DirectConfig` | 浏览器 `auto` / Node `relay_only` | 默认直连配置；`peers[name].direct` / `device.direct` 可覆盖 |
+| `profiles` | `Record<string, ProfileConfig>` | — | 必填，命名传输策略（直连配置 + `transportMode`） |
+| `defaultProfile` | `string` | `"default"`（若存在）/ 唯一 profile | 未指定 `profile` 的 peer 使用的 profile |
 | `peers` | `Record<string, PeerConfig>` | — | 必填，每个 peer 关系一份配置 |
 | `device` | `DeviceConfig` | — | 可选，节点级入站监听与服务配置 |
+
+### `ProfileConfig`
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `direct` | `DirectConfig` | 浏览器 `auto` / Node `relay_only` | 该 profile 的直连配置，出站与入站都使用它 |
+| `transportMode` | `string \| number` | `relay+direct` | 该 profile 的传输能力：`"relay"` / `"direct"` / `"relay+direct"`（也接受 `both`、`auto` 或位掩码） |
 
 ### `PeerConfig`
 
@@ -111,8 +122,7 @@ await node.close();
 | `psk` | `string` | — | 关系 PSK（32 字节 hex），用于 Noise IKpsk2 |
 | `pairingCode` | `string` | — | 首次配对码；传入 `psk` 时不校验；与 `psk` 至少提供一个 |
 | `whipURLs` / `whipURL` | `string[]` / `string` | — | 可选，salt-linker 好友侧 whip URL；提供则创建出站 `relay.Manager`，按顺序故障转移 |
-| `transportMode` | `string \| number` | `device.transportMode` | 可选，覆盖该 peer 的入站 `transportMode` |
-| `direct` | `DirectConfig` | 节点 `direct` | 该 peer 出站直连策略与重试 |
+| `profile` | `string` | `defaultProfile` | 该 peer 使用的 profile 名称 |
 | `offerer` | `boolean` | `true` | 出站是否发起 WebRTC offer；服务方始终为 `false` |
 | `onDemand` | `boolean` | `false` | 按需连接：仅在 `fetch` 等待会话时拨号，会话结束后不自动重连 |
 | `handshakeTimeout` | `number` | `10000` | 出站握手超时（毫秒） |
@@ -149,13 +159,14 @@ await node.close();
 
 ```js
 const node = await create({
-  direct: { policy: "auto" },
+  profiles: {
+    default: { direct: { policy: "auto" }, transportMode: "relay+direct" },
+  },
   peers: {
     bob: {
       identity: { private: "<hex>", public: "<hex>" },
       peerPublic: "<hex>",
       psk: "<32-byte hex>",
-      transportMode: "relay+direct", // 可选，覆盖 device.transportMode
     },
     carol: {
       identity: { private: "<hex>", public: "<hex>" },
@@ -165,7 +176,6 @@ const node = await create({
   },
   device: {
     linkURLs: ["wss://linker.example/api/salt/link/ep1/token"],
-    transportMode: "relay+direct", // 可选，默认 relay+direct
     backoffMin: 1000,              // 可选，linker 重连退避（毫秒）
     backoffMax: 30000,
     services: {
@@ -185,9 +195,7 @@ const node = await create({
 | --- | --- | --- | --- |
 | `linkURLs` / `linkURL` | `string[]` / `string` | — | 必填，设备侧 salt-linker link URL；会并发连接多个 linker。浏览器/Node 的 wasm 不支持 `ssh://`，此类地址会被忽略并输出 `console.warn`（原生 Go SDK 支持反向 SSH 隧道） |
 | `services` | `Record<string, Function \| string>` | — | 必填；值为 JS handler 或上游 URL 字符串 |
-| `transportMode` | `string \| number` | `relay+direct` | 入站默认 `"relay"` / `"direct"` / `"relay+direct"`（也接受 `both`、`auto` 或位掩码）；`peers[name].transportMode` 可覆盖 |
 | `handshakeTimeout` | `number` | `10000` | 握手超时（毫秒） |
-| `direct` | `DirectConfig` | 节点 `direct` | 服务方 `RunDirect(..., offerer=false)` 配置 |
 | `backoffMin` / `backoffMax` | `number` | relay 默认 1s / 30s | link WS 重连退避（毫秒） |
 
 ### `services`

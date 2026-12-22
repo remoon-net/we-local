@@ -14,18 +14,30 @@ import (
 // DefaultPeerIP is used when PeerConfig.IP is empty.
 const DefaultPeerIP = "127.0.0.2"
 
-// PeerConfig configures one friend relationship. TransportMode overrides the
-// device transport mode when non-zero. IP is the source address exposed to
-// inbound HTTP handlers for requests from this peer (default DefaultPeerIP).
-// Pairing enables first-pairing inbound handshakes: PeerPublic may be empty and
-// PairingCode is required; after a successful handshake the peer's static key
-// is written back to PeerPublic and OnPaired is notified.
+// DefaultTransportMode is used when a Profile leaves TransportMode zero.
+const DefaultTransportMode = tunnel.TransportRelay | tunnel.TransportDirect
+
+// Profile is a named transport policy shared by peers.
+type Profile struct {
+	Direct        relay.DirectConfig
+	TransportMode uint8
+}
+
+// PeerConfig configures one friend relationship. Profile names the transport
+// policy to use; empty selects the node's default profile. IP is the source
+// address exposed to inbound HTTP handlers for requests from this peer (default
+// DefaultPeerIP). Pairing enables first-pairing inbound handshakes:
+// PeerPublic may be empty and PairingCode is required; after a successful
+// handshake the peer's static key is written back to PeerPublic and OnPaired is
+// notified.
 type PeerConfig struct {
 	Name    string
 	IP      string
+	Profile string
 	Pairing bool
 	relay.ManagerConfig
-	TransportMode uint8
+
+	transportMode uint8
 }
 
 func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
@@ -41,12 +53,41 @@ func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
 	return peer, nil
 }
 
+func normalizeProfiles(profiles map[string]Profile) map[string]Profile {
+	out := make(map[string]Profile, len(profiles))
+	for name, profile := range profiles {
+		if profile.TransportMode == 0 {
+			profile.TransportMode = DefaultTransportMode
+		}
+		if profile.Direct.Policy == "" {
+			profile.Direct.Policy = relay.PolicyAuto
+		}
+		out[name] = profile
+	}
+	return out
+}
+
+func resolvePeerProfile(peer PeerConfig, profiles map[string]Profile, defaultProfile string) (PeerConfig, error) {
+	name := peer.Profile
+	if name == "" {
+		name = defaultProfile
+	}
+	if name == "" {
+		return PeerConfig{}, fmt.Errorf("welocal: peer %q requires a profile", peer.Name)
+	}
+	profile, ok := profiles[name]
+	if !ok {
+		return PeerConfig{}, fmt.Errorf("welocal: peer %q profile %q not found", peer.Name, name)
+	}
+	peer.ManagerConfig.Direct = profile.Direct
+	peer.transportMode = profile.TransportMode
+	return peer, nil
+}
+
 // DeviceConfig configures the inbound side of a node.
 type DeviceConfig struct {
 	relay.DeviceConfig
-	TransportMode    uint8
 	HandshakeTimeout time.Duration
-	Direct           relay.DirectConfig
 	Session          tunnel.SessionConfig
 	Services         map[string]http.Handler
 }
@@ -54,9 +95,7 @@ type DeviceConfig struct {
 // DeviceOptions are the inbound settings replaced as a whole by
 // SetDeviceOptions. Link URLs and services are managed separately.
 type DeviceOptions struct {
-	TransportMode    uint8
 	HandshakeTimeout time.Duration
-	Direct           relay.DirectConfig
 	Session          tunnel.SessionConfig
 	BackoffMin       time.Duration
 	BackoffMax       time.Duration
@@ -64,32 +103,16 @@ type DeviceOptions struct {
 
 // Config is the initial node configuration source. NewNode reads it once;
 // later changes are made imperatively through Node methods (AddPeer /
-// UpdatePeer / RemovePeer, link/service methods, SetDeviceOptions).
+// UpdatePeer / RemovePeer, link/service methods, SetDeviceOptions, SetProfiles).
 type Config interface {
 	// Domain is the logical host suffix; empty means gateway.DefaultDomain.
 	Domain() string
-	Direct() relay.DirectConfig
+	// Profiles returns named transport policies keyed by profile name.
+	Profiles() map[string]Profile
+	// DefaultProfile names the profile used by peers without an explicit one.
+	DefaultProfile() string
 	Peers() []PeerConfig
 	Device() (*DeviceConfig, bool)
-}
-
-func directConfigured(cfg relay.DirectConfig) bool {
-	return len(cfg.STUN) > 0 || cfg.Timeout != 0 || cfg.IncludeLoopback ||
-		cfg.Policy != "" || cfg.RetryMin != 0 || cfg.RetryMax != 0
-}
-
-func applyDefaultDirect(cfg relay.ManagerConfig, def relay.DirectConfig) relay.ManagerConfig {
-	if !directConfigured(cfg.Direct) {
-		cfg.Direct = def
-	}
-	return cfg
-}
-
-func applyDeviceDefaultDirect(dev DeviceConfig, def relay.DirectConfig) DeviceConfig {
-	if !directConfigured(dev.Direct) {
-		dev.Direct = def
-	}
-	return dev
 }
 
 func findPeer(peers []PeerConfig, name string) (PeerConfig, bool) {

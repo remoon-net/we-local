@@ -37,9 +37,9 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 	}
 	groups := make(map[[8]byte]*peerGroup, len(peers))
 	for _, peer := range peers {
-		mode := peer.TransportMode
+		mode := peer.transportMode
 		if mode == 0 {
-			mode = dev.TransportMode
+			mode = DefaultTransportMode
 		}
 		tag := tunnel.KeyTag(peer.Dial.Identity.Public)
 		g := groups[tag]
@@ -101,7 +101,7 @@ func acceptConfigFor(dev DeviceConfig, peers []PeerConfig) (tunnel.AcceptConfig,
 		}, true
 	}
 	return tunnel.AcceptConfig{
-		TransportMode:    dev.TransportMode,
+		TransportMode:    DefaultTransportMode,
 		HandshakeTimeout: dev.HandshakeTimeout,
 		Session:          dev.Session,
 		Resolve:          resolve,

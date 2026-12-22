@@ -18,14 +18,16 @@ import (
 )
 
 type jsConfig struct {
-	domain string
-	direct relay.DirectConfig
-	peers  []sdk.PeerConfig
-	device *sdk.DeviceConfig
+	domain         string
+	profiles       map[string]sdk.Profile
+	defaultProfile string
+	peers          []sdk.PeerConfig
+	device         *sdk.DeviceConfig
 }
 
 func (c *jsConfig) Domain() string                    { return c.domain }
-func (c *jsConfig) Direct() relay.DirectConfig        { return c.direct }
+func (c *jsConfig) Profiles() map[string]sdk.Profile  { return c.profiles }
+func (c *jsConfig) DefaultProfile() string            { return c.defaultProfile }
 func (c *jsConfig) Peers() []sdk.PeerConfig           { return c.peers }
 func (c *jsConfig) Device() (*sdk.DeviceConfig, bool) { return c.device, c.device != nil }
 
@@ -40,17 +42,38 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 		}
 		domain = dv.String()
 	}
-	defaultDirect, err := parseDirectConfig(cfg.Get("direct"))
+	profiles, err := parseProfiles(cfg.Get("profiles"))
 	if err != nil {
 		return nil, err
 	}
-	peers, err := parsePeers(cfg.Get("peers"), defaultDirect)
+	defaultProfile := ""
+	if dp := cfg.Get("defaultProfile"); !dp.IsUndefined() && !dp.IsNull() {
+		if dp.Type() != js.TypeString {
+			return nil, errors.New("welocal: defaultProfile must be a string")
+		}
+		defaultProfile = dp.String()
+	}
+	if defaultProfile == "" {
+		if _, ok := profiles["default"]; ok {
+			defaultProfile = "default"
+		} else if len(profiles) == 1 {
+			for name := range profiles {
+				defaultProfile = name
+			}
+		}
+	}
+	if defaultProfile != "" {
+		if _, ok := profiles[defaultProfile]; !ok {
+			return nil, fmt.Errorf("welocal: defaultProfile %q not found", defaultProfile)
+		}
+	}
+	peers, err := parsePeers(cfg.Get("peers"))
 	if err != nil {
 		return nil, err
 	}
 	var device *sdk.DeviceConfig
 	if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
-		device, err = parseDeviceConfig(deviceValue, defaultDirect)
+		device, err = parseDeviceConfig(deviceValue)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +90,35 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 			return nil, errors.New("welocal: create requires device or at least one peer with whipURLs")
 		}
 	}
-	return &jsConfig{domain: domain, direct: defaultDirect, peers: peers, device: device}, nil
+	return &jsConfig{domain: domain, profiles: profiles, defaultProfile: defaultProfile, peers: peers, device: device}, nil
+}
+
+func parseProfiles(v js.Value) (map[string]sdk.Profile, error) {
+	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
+		return nil, errors.New("welocal: profiles object is required")
+	}
+	names := js.Global().Get("Object").Call("keys", v)
+	if names.Length() == 0 {
+		return nil, errors.New("welocal: profiles object is empty")
+	}
+	profiles := make(map[string]sdk.Profile, names.Length())
+	for i := 0; i < names.Length(); i++ {
+		name := names.Index(i).String()
+		pv := v.Get(name)
+		if pv.IsUndefined() || pv.IsNull() || pv.Type() != js.TypeObject {
+			return nil, fmt.Errorf("welocal: profile %q must be an object", name)
+		}
+		direct, err := parseDirectConfig(pv.Get("direct"))
+		if err != nil {
+			return nil, fmt.Errorf("welocal: profile %q: %w", name, err)
+		}
+		transportMode, err := parseTransportMode(pv.Get("transportMode"))
+		if err != nil {
+			return nil, fmt.Errorf("welocal: profile %q: %w", name, err)
+		}
+		profiles[name] = sdk.Profile{Direct: direct, TransportMode: transportMode}
+	}
+	return profiles, nil
 }
 
 func decodeHex(v js.Value, field string) ([]byte, error) {
@@ -232,7 +283,7 @@ func parseBackoff(obj js.Value, field string, def time.Duration) (time.Duration,
 	return parseDurationMillis(obj.Get(field), field, def)
 }
 
-func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig, error) {
+func parsePeers(v js.Value) ([]sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return nil, errors.New("welocal: peers object is required")
 	}
@@ -243,7 +294,7 @@ func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig,
 	peers := make([]sdk.PeerConfig, 0, names.Length())
 	for i := 0; i < names.Length(); i++ {
 		name := names.Index(i).String()
-		peer, err := parsePeer(name, v.Get(name), defaultDirect)
+		peer, err := parsePeer(name, v.Get(name))
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +303,7 @@ func parsePeers(v js.Value, defaultDirect relay.DirectConfig) ([]sdk.PeerConfig,
 	return peers, nil
 }
 
-func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.PeerConfig, error) {
+func parsePeer(name string, v js.Value) (sdk.PeerConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q config must be an object", name)
 	}
@@ -291,12 +342,12 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 		}
 		ip = iv.String()
 	}
-	var transportMode uint8
-	if tm := v.Get("transportMode"); !tm.IsUndefined() && !tm.IsNull() {
-		transportMode, err = parseTransportMode(tm)
-		if err != nil {
-			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q: %w", name, err)
+	profile := ""
+	if pv := v.Get("profile"); !pv.IsUndefined() && !pv.IsNull() {
+		if pv.Type() != js.TypeString {
+			return sdk.PeerConfig{}, fmt.Errorf("welocal: peer %q profile must be a string", name)
 		}
+		profile = pv.String()
 	}
 	whipURLs, err := fieldStringList(v, "whipURLs", "whipURL")
 	if err != nil {
@@ -305,13 +356,6 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "peers."+name+".handshakeTimeout", 10*time.Second)
 	if err != nil {
 		return sdk.PeerConfig{}, err
-	}
-	direct := defaultDirect
-	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
-		direct, err = parseDirectConfig(dv)
-		if err != nil {
-			return sdk.PeerConfig{}, err
-		}
 	}
 	offerer := true
 	if of := v.Get("offerer"); !of.IsUndefined() && !of.IsNull() {
@@ -336,8 +380,9 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 		return sdk.PeerConfig{}, err
 	}
 	return sdk.PeerConfig{
-		Name: name,
-		IP:   ip,
+		Name:    name,
+		IP:      ip,
+		Profile: profile,
 		ManagerConfig: relay.ManagerConfig{
 			WhipURLs: whipURLs,
 			Dial: tunnel.DialConfig{
@@ -347,17 +392,15 @@ func parsePeer(name string, v js.Value, defaultDirect relay.DirectConfig) (sdk.P
 				PairingCode:      pairingCode,
 				HandshakeTimeout: handshakeTimeout,
 			},
-			Direct:       direct,
 			Offerer:      offerer,
 			OnDemand:     onDemand,
 			ReconnectMin: reconnectMin,
 			ReconnectMax: reconnectMax,
 		},
-		TransportMode: transportMode,
 	}, nil
 }
 
-func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.DeviceConfig, error) {
+func parseDeviceConfig(v js.Value) (*sdk.DeviceConfig, error) {
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return nil, errors.New("welocal: device config object is required")
 	}
@@ -373,20 +416,9 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.Devic
 	if err != nil {
 		return nil, err
 	}
-	transportMode, err := parseTransportMode(v.Get("transportMode"))
-	if err != nil {
-		return nil, err
-	}
 	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "device.handshakeTimeout", 10*time.Second)
 	if err != nil {
 		return nil, err
-	}
-	direct := defaultDirect
-	if dv := v.Get("direct"); !dv.IsUndefined() && !dv.IsNull() {
-		direct, err = parseDirectConfig(dv)
-		if err != nil {
-			return nil, err
-		}
 	}
 	backoffMin, err := parseBackoff(v, "backoffMin", 0)
 	if err != nil {
@@ -402,9 +434,7 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.Devic
 			BackoffMin: backoffMin,
 			BackoffMax: backoffMax,
 		},
-		TransportMode:    transportMode,
 		HandshakeTimeout: handshakeTimeout,
-		Direct:           direct,
 		Services:         services,
 	}, nil
 }

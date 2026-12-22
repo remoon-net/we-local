@@ -17,11 +17,12 @@ import (
 )
 
 type testConfig struct {
-	mu     sync.Mutex
-	domain string
-	direct relay.DirectConfig
-	peers  []PeerConfig
-	device *DeviceConfig
+	mu             sync.Mutex
+	domain         string
+	profiles       map[string]Profile
+	defaultProfile string
+	peers          []PeerConfig
+	device         *DeviceConfig
 }
 
 func (c *testConfig) Domain() string {
@@ -30,10 +31,28 @@ func (c *testConfig) Domain() string {
 	return c.domain
 }
 
-func (c *testConfig) Direct() relay.DirectConfig {
+func (c *testConfig) Profiles() map[string]Profile {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.direct
+	if c.profiles == nil {
+		return map[string]Profile{
+			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
+		}
+	}
+	out := make(map[string]Profile, len(c.profiles))
+	for name, profile := range c.profiles {
+		out[name] = profile
+	}
+	return out
+}
+
+func (c *testConfig) DefaultProfile() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.defaultProfile != "" {
+		return c.defaultProfile
+	}
+	return "default"
 }
 
 func (c *testConfig) Peers() []PeerConfig {
@@ -245,7 +264,6 @@ func TestNodeImperativeDeviceOperations(t *testing.T) {
 	defer func() { _ = node.Close() }()
 
 	opts := DeviceOptions{
-		TransportMode:    3,
 		HandshakeTimeout: 2 * time.Second,
 		BackoffMin:       10 * time.Millisecond,
 		BackoffMax:       20 * time.Millisecond,
@@ -275,7 +293,7 @@ func TestNodeImperativeDeviceOperations(t *testing.T) {
 	if links != 1 {
 		t.Fatalf("links = %d, want 1", links)
 	}
-	if gotOpts.TransportMode != opts.TransportMode || gotOpts.HandshakeTimeout != opts.HandshakeTimeout {
+	if gotOpts.HandshakeTimeout != opts.HandshakeTimeout {
 		t.Fatalf("device options = %+v, want %+v", gotOpts, opts)
 	}
 	if err := node.RemoveLinkURL("ws://127.0.0.1:1/api/salt/link/ep2/token"); err != nil {
@@ -399,7 +417,7 @@ func TestNodePairingModeInboundHandshake(t *testing.T) {
 		t.Fatalf("NewNode: %v", err)
 	}
 	t.Cleanup(func() { _ = node.Close() })
-	if err := node.SetDeviceOptions(DeviceOptions{TransportMode: tunnel.TransportRelay | tunnel.TransportDirect}); err != nil {
+	if err := node.SetDeviceOptions(DeviceOptions{}); err != nil {
 		t.Fatalf("SetDeviceOptions: %v", err)
 	}
 
@@ -489,7 +507,7 @@ func TestNodeReusesInboundSessionForOutboundRequests(t *testing.T) {
 		t.Fatalf("NewNode: %v", err)
 	}
 	t.Cleanup(func() { _ = node.Close() })
-	if err := node.SetDeviceOptions(DeviceOptions{TransportMode: tunnel.TransportRelay | tunnel.TransportDirect}); err != nil {
+	if err := node.SetDeviceOptions(DeviceOptions{}); err != nil {
 		t.Fatalf("SetDeviceOptions: %v", err)
 	}
 	if err := node.AddPeer(PeerConfig{
@@ -600,23 +618,25 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 				t.Fatalf("generate visitor identity: %v", err)
 			}
 
-			node, err := NewNode(&testConfig{})
+			cfg := &testConfig{
+				profiles: map[string]Profile{
+					"default": {
+						Direct: relay.DirectConfig{
+							Policy:          tc.policy,
+							IncludeLoopback: true,
+							Timeout:         3 * time.Second,
+							RetryMin:        20 * time.Millisecond,
+							RetryMax:        100 * time.Millisecond,
+						},
+						TransportMode: tunnel.TransportRelay | tunnel.TransportDirect,
+					},
+				},
+			}
+			node, err := NewNode(cfg)
 			if err != nil {
 				t.Fatalf("NewNode: %v", err)
 			}
 			t.Cleanup(func() { _ = node.Close() })
-			if err := node.SetDeviceOptions(DeviceOptions{
-				TransportMode: tunnel.TransportRelay | tunnel.TransportDirect,
-				Direct: relay.DirectConfig{
-					Policy:          relay.PolicyAuto,
-					IncludeLoopback: true,
-					Timeout:         3 * time.Second,
-					RetryMin:        20 * time.Millisecond,
-					RetryMax:        100 * time.Millisecond,
-				},
-			}); err != nil {
-				t.Fatalf("SetDeviceOptions: %v", err)
-			}
 			if err := node.AddPeer(PeerConfig{
 				Name: "alice",
 				ManagerConfig: relay.ManagerConfig{
@@ -624,13 +644,6 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 						Identity:    hostID,
 						PeerPublic:  visitorID.Public,
 						PairingCode: "123456",
-					},
-					Direct: relay.DirectConfig{
-						Policy:          tc.policy,
-						IncludeLoopback: true,
-						Timeout:         3 * time.Second,
-						RetryMin:        20 * time.Millisecond,
-						RetryMax:        100 * time.Millisecond,
 					},
 				},
 			}); err != nil {
@@ -686,5 +699,49 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 				t.Fatal("handleCarrier did not exit after session close")
 			}
 		})
+	}
+}
+
+func TestNodeSetProfilesUpdatesPeer(t *testing.T) {
+	relayProfile := Profile{
+		Direct:        relay.DirectConfig{Policy: relay.PolicyRelayOnly},
+		TransportMode: tunnel.TransportRelay,
+	}
+	cfg := &testConfig{
+		profiles: map[string]Profile{
+			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
+			"relay":   relayProfile,
+		},
+		defaultProfile: "default",
+	}
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	if err := node.AddPeer(PeerConfig{Name: "alice", Profile: "relay"}); err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+	stored, ok := node.peerConfig("alice")
+	if !ok {
+		t.Fatal("peer not stored")
+	}
+	if stored.Direct.Policy != relay.PolicyRelayOnly || stored.transportMode != tunnel.TransportRelay {
+		t.Fatalf("peer resolved profile = policy %q mode %d", stored.Direct.Policy, stored.transportMode)
+	}
+
+	updated := map[string]Profile{
+		"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
+		"relay":   {Direct: relay.DirectConfig{Policy: relay.PolicyDirectOnly}, TransportMode: DefaultTransportMode},
+	}
+	if err := node.SetProfiles(updated, "default"); err != nil {
+		t.Fatalf("SetProfiles: %v", err)
+	}
+	stored, ok = node.peerConfig("alice")
+	if !ok {
+		t.Fatal("peer disappeared after SetProfiles")
+	}
+	if stored.Direct.Policy != relay.PolicyDirectOnly || stored.transportMode != DefaultTransportMode {
+		t.Fatalf("peer after SetProfiles = policy %q mode %d", stored.Direct.Policy, stored.transportMode)
 	}
 }

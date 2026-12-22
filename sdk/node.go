@@ -51,10 +51,13 @@ type LinkStatus struct {
 // AddPeer / UpdatePeer / RemovePeer, link and service methods, and
 // SetDeviceOptions. Call Close to stop all background work.
 type Node struct {
-	ctx           context.Context
-	cancel        context.CancelFunc
-	gateway       *gateway.Node
-	defaultDirect relay.DirectConfig
+	ctx     context.Context
+	cancel  context.CancelFunc
+	gateway *gateway.Node
+
+	profilesMu     sync.RWMutex
+	profiles       map[string]Profile
+	defaultProfile string
 
 	peersMu sync.RWMutex
 	peers   map[string]PeerConfig
@@ -83,22 +86,26 @@ func NewNode(cfg Config) (*Node, error) {
 	if err := validatePeers(peerList); err != nil {
 		return nil, err
 	}
-	defaultDirect := cfg.Direct()
+	profiles := normalizeProfiles(cfg.Profiles())
+	defaultProfile := cfg.DefaultProfile()
 	peers := make(map[string]PeerConfig, len(peerList))
 	for _, peer := range peerList {
 		normalized, err := normalizePeerConfig(peer)
 		if err != nil {
 			return nil, err
 		}
-		normalized.ManagerConfig = applyDefaultDirect(normalized.ManagerConfig, defaultDirect)
+		normalized, err = resolvePeerProfile(normalized, profiles, defaultProfile)
+		if err != nil {
+			return nil, err
+		}
 		peers[normalized.Name] = normalized
 	}
 
-	deviceOpts := DeviceOptions{Direct: defaultDirect}
+	deviceOpts := DeviceOptions{}
 	services := make(map[string]http.Handler)
 	var initialLinks []string
 	if device, ok := cfg.Device(); ok {
-		d := applyDeviceDefaultDirect(*device, defaultDirect)
+		d := *device
 		if _, _, err := acceptConfigFor(d, peerList); err != nil {
 			return nil, err
 		}
@@ -117,16 +124,17 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
-		ctx:           ctx,
-		cancel:        cancel,
-		gateway:       gw,
-		defaultDirect: defaultDirect,
-		peers:         peers,
-		managers:      make(map[string]*relay.Manager),
-		device:        deviceOpts,
-		services:      services,
-		links:         make(map[string]*linkWorker),
-		inbound:       make(map[*tunnel.Session]string),
+		ctx:            ctx,
+		cancel:         cancel,
+		gateway:        gw,
+		profiles:       profiles,
+		defaultProfile: defaultProfile,
+		peers:          peers,
+		managers:       make(map[string]*relay.Manager),
+		device:         deviceOpts,
+		services:       services,
+		links:          make(map[string]*linkWorker),
+		inbound:        make(map[*tunnel.Session]string),
 	}
 	gw.SetFriendsFunc(n.friendSources)
 	gw.SetServicesFunc(n.serviceHandlers)
@@ -404,6 +412,10 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 	if err != nil {
 		return err
 	}
+	normalized, err = n.resolvePeerProfile(normalized)
+	if err != nil {
+		return err
+	}
 	peer = normalized
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -415,7 +427,6 @@ func (n *Node) AddPeer(peer PeerConfig) error {
 		n.peersMu.Unlock()
 		return fmt.Errorf("welocal: peer %q already exists", peer.Name)
 	}
-	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
 	n.peers[peer.Name] = peer
 	n.peersMu.Unlock()
 	if len(peer.WhipURLs) > 0 {
@@ -435,6 +446,10 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 	if err != nil {
 		return err
 	}
+	normalized, err = n.resolvePeerProfile(normalized)
+	if err != nil {
+		return err
+	}
 	peer = normalized
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -446,7 +461,6 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 		n.peersMu.Unlock()
 		return fmt.Errorf("welocal: peer %q not found", peer.Name)
 	}
-	peer.ManagerConfig = applyDefaultDirect(peer.ManagerConfig, n.defaultDirect)
 	n.peers[peer.Name] = peer
 	n.peersMu.Unlock()
 	if len(peer.WhipURLs) > 0 {
@@ -458,6 +472,61 @@ func (n *Node) UpdatePeer(peer PeerConfig) error {
 		_ = mgr.Close()
 	}
 	return nil
+}
+
+// SetProfiles replaces the named transport profiles and updates all peers
+// using them. Peers whose direct policy or transport mode changes are
+// restarted immediately so existing sessions pick up the new policy.
+func (n *Node) SetProfiles(profiles map[string]Profile, defaultProfile string) error {
+	normalized := normalizeProfiles(profiles)
+	n.profilesMu.Lock()
+	n.profiles = normalized
+	n.defaultProfile = defaultProfile
+	n.profilesMu.Unlock()
+
+	n.peersMu.RLock()
+	peers := make([]PeerConfig, 0, len(n.peers))
+	for _, peer := range n.peers {
+		peers = append(peers, peer)
+	}
+	n.peersMu.RUnlock()
+
+	for _, peer := range peers {
+		updated, err := resolvePeerProfile(peer, normalized, defaultProfile)
+		if err != nil && peer.Profile != "" {
+			fallback := peer
+			fallback.Profile = ""
+			if resolved, fallbackErr := resolvePeerProfile(fallback, normalized, defaultProfile); fallbackErr == nil {
+				updated, err = resolved, nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		restart := peer.ManagerConfig.Direct.Policy != updated.ManagerConfig.Direct.Policy ||
+			peer.transportMode != updated.transportMode
+		if restart {
+			if err := n.RemovePeer(peer.Name); err != nil {
+				return err
+			}
+			if err := n.AddPeer(updated); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := n.UpdatePeer(updated); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *Node) resolvePeerProfile(peer PeerConfig) (PeerConfig, error) {
+	n.profilesMu.RLock()
+	profiles := n.profiles
+	defaultProfile := n.defaultProfile
+	n.profilesMu.RUnlock()
+	return resolvePeerProfile(peer, profiles, defaultProfile)
 }
 
 // RemovePeer removes a friend relationship, closes its outbound Manager and
@@ -537,9 +606,6 @@ func (n *Node) deviceConfig() (relay.DeviceConfig, error) {
 // SetDeviceOptions replaces the inbound transport settings. They apply to new
 // handshakes and reconnects; link URLs and services are unaffected.
 func (n *Node) SetDeviceOptions(opts DeviceOptions) error {
-	if !directConfigured(opts.Direct) {
-		opts.Direct = n.defaultDirect
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
@@ -696,9 +762,7 @@ func linkURLsFromConfig(cfg relay.DeviceConfig) []string {
 
 func deviceOptionsFrom(dev DeviceConfig) DeviceOptions {
 	return DeviceOptions{
-		TransportMode:    dev.TransportMode,
 		HandshakeTimeout: dev.HandshakeTimeout,
-		Direct:           dev.Direct,
 		Session:          dev.Session,
 		BackoffMin:       dev.BackoffMin,
 		BackoffMax:       dev.BackoffMax,
@@ -710,9 +774,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	opts := n.device
 	n.mu.Unlock()
 	dev := DeviceConfig{
-		TransportMode:    opts.TransportMode,
 		HandshakeTimeout: opts.HandshakeTimeout,
-		Direct:           opts.Direct,
 		Session:          opts.Session,
 	}
 	accept, matched, err := acceptConfigFor(dev, n.currentPeers())
@@ -726,7 +788,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	defer sess.Close()
 
 	remoteIP := ""
-	direct := opts.Direct
+	var direct relay.DirectConfig
 	if name, peerStatic := matched.get(); name != "" {
 		if !n.trackInbound(name, sess) {
 			return
@@ -734,9 +796,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 		defer n.untrackInbound(sess)
 		if peer, ok := n.peerConfig(name); ok {
 			remoteIP = peer.IP
-			if directConfigured(peer.Direct) {
-				direct = peer.Direct
-			}
+			direct = peer.Direct
 			if peer.Pairing && len(peerStatic) > 0 && !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
 				peer.Dial.PeerPublic = append([]byte(nil), peerStatic...)
 				n.peersMu.Lock()
