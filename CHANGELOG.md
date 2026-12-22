@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0] - 2026-12-22
+
+- 变更: SDK 传输配置改为命名 profiles（不兼容变更）
+  - Go: 新增 `sdk.Profile`（`Direct` + `TransportMode`）、`Config.Profiles()` / `Config.DefaultProfile()`、`Node.SetProfiles()`；`PeerConfig.Profile` 引用 profile；移除节点/设备级 `Direct` / `TransportMode` 配置字段及 `PeerConfig.TransportMode`
+  - JS SDK: 配置改为必填 `profiles` + `defaultProfile`，peer 使用 `profile` 引用；移除顶层、peer、device 上的 `direct` / `transportMode`
+  - `Node.SetProfiles()` 更新后，直连策略或传输模式变化的好友会立即重启以应用新策略
+- 添加: `relay.DeviceLink` / `relay.NewDeviceLink` 与 `sdk.Node.LinkStatuses()`，主动查询各 device link URL 是否已连接及最近错误（WS 与反向 SSH link 均支持）
+- 添加: 单条隧道双向复用：`relay.ManagerConfig.OnSession` 回调出站会话给上层接受远程请求，gateway 的 peer session 优先复用活跃入站 session；无出站 manager 且无活跃入站连接时返回 `sdk.ErrPeerNotConnected`
+- 修复: 入站连接按匹配好友的 profile 直连策略执行直连升级，未配置时才回退设备级策略，避免 `relay_only` 好友被对端升级为直连
+- 变更: 完善 JS SDK npm 包发布配置（`exports` / `files` / `homepage` / `repository` / `bugs` / `engines` / `publishConfig`）
+
 ## [0.2.4] - 2026-12-22
 
 - 添加: 设备侧 linker 支持反向 SSH 隧道（`ssh://user:pass@sshd.host:22/80/127.0.0.1`）
