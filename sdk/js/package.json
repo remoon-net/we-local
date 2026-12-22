@@ -14,6 +14,31 @@
     "README.md"
   ],
   "license": "MIT",
+  "author": "shynome <shynome@gmail.com>",
+  "keywords": [
+    "p2p",
+    "webrtc",
+    "datachannel",
+    "wasm",
+    "tunnel",
+    "http",
+    "noise",
+    "kcp",
+    "yamux",
+    "salt-linker"
+  ],
+  "homepage": "https://github.com/remoon-net/we-local#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/remoon-net/we-local.git",
+    "directory": "sdk/js"
+  },
+  "bugs": {
+    "url": "https://github.com/remoon-net/we-local/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   }
