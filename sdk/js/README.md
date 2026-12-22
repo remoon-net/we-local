@@ -183,7 +183,7 @@ const node = await create({
 
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `linkURLs` / `linkURL` | `string[]` / `string` | — | 必填，设备侧 salt-linker link URL；会并发连接多个 linker |
+| `linkURLs` / `linkURL` | `string[]` / `string` | — | 必填，设备侧 salt-linker link URL；会并发连接多个 linker。浏览器/Node 的 wasm 不支持 `ssh://`，此类地址会被忽略并输出 `console.warn`（原生 Go SDK 支持反向 SSH 隧道） |
 | `services` | `Record<string, Function \| string>` | — | 必填；值为 JS handler 或上游 URL 字符串 |
 | `transportMode` | `string \| number` | `relay+direct` | 入站默认 `"relay"` / `"direct"` / `"relay+direct"`（也接受 `both`、`auto` 或位掩码）；`peers[name].transportMode` 可覆盖 |
 | `handshakeTimeout` | `number` | `10000` | 握手超时（毫秒） |
@@ -216,6 +216,7 @@ const node = await create({
 - 浏览器中不能直接访问裸 `http://<service>.<friend>.we.localhost`（也无法监听本地端口）；请在页面/Worker 代码里调用 `node.fetch()`。
 - 浏览器内 JS 上游 URL 受 CORS 约束；需要无 CORS 转发时用 JS handler 自行 `fetch`，或在 Node 中使用上游 URL。
 - 浏览器里 `device` 不能接收真实端口监听，但可以通过 salt-linker link WS 暴露服务；Node 同样走 WS 中继（无 `RTCPeerConnection`）。
+- wasm 环境不支持 `ssh://` link URL（需要原始 TCP + SSH 客户端）：配置中会忽略这些地址并输出 `console.warn`。
 
 ## 验证
 

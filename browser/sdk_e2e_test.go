@@ -143,7 +143,10 @@ func TestSDKBrowserFetchAndListen(t *testing.T) {
 			"reconnectMax": 100,
 		},
 		"device": map[string]any{
-			"linkURLs":      []string{m.wsURL + "/api/salt/link/ep-js/token-ep-js"},
+			"linkURLs": []string{
+				m.wsURL + "/api/salt/link/ep-js/token-ep-js",
+				"ssh://user:pass@127.0.0.1:22/80/127.0.0.1",
+			},
 			"transportMode": "direct",
 			"backoffMin":    20,
 			"backoffMax":    50,
@@ -311,6 +314,9 @@ try {
 	}
 	if payload.Result["hostText"] != "js:POST:/test:host-body" {
 		t.Fatalf("hostText = %v", payload.Result["hostText"])
+	}
+	if logs := strings.Join(payload.Logs, "\n"); !strings.Contains(logs, "ssh link is not supported") {
+		t.Fatalf("browser logs missing ssh link warning: %v", payload.Logs)
 	}
 	if runErr != nil {
 		t.Fatalf("playwright sdk e2e exited with error: %v\n%s", runErr, out)

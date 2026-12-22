@@ -128,6 +128,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 - 控制消息发送在 `Session` 内用 `controlSendMu` 串行化，保证并发发送时 record nonce 写入顺序严格递增。
 - 控制消息接收用无界队列（`enqueueControl` / `RecvControl`），读循环不阻塞，避免大量信令帧阻塞同一条 WS 上的 KCP binary 帧。
 - 多 linker：`DeviceConfig.LinkURLs`（兼容 `LinkURL`）为每个 URL 起独立重连循环；好友侧 `DialFailover` 按优先级依次 `DialWhip` + Noise 握手，任一拨号/状态错误/握手失败切下一个。
+- SSH linker（原生构建）：`ssh://user:pass@sshd.host:22/80/127.0.0.1` 拨号 sshd 后通过 `ssh.Client.Listen("tcp", rhost:rport)` 建立反向端口转发（路径段依次为远端端口与远端监听地址，默认 `80` / `127.0.0.1`），在转发 listener 上直接 `http.Serve` whip handler；浏览器/Node 的 wasm SDK 不支持 SSH，配置解析时忽略 `ssh://` 并 `console.warn`。
 - 设备退出：`serveDeviceOnce` 用 `http.Server.ConnState` 记录 link yamux 流（含被 whip hijack 的流），ctx 取消时先给所有流设过期 deadline，再关闭 server / yamux session / WS；否则 wasm 协作调度下 `yamux.Stream.Read` 会在 `shutdownCh` 关闭后自旋冻结页面。
 
 ## 9. WebRTC 直连

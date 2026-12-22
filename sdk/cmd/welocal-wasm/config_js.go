@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"syscall/js"
 	"time"
 
@@ -359,13 +361,14 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.Devic
 	if v.IsUndefined() || v.IsNull() || v.Type() != js.TypeObject {
 		return nil, errors.New("welocal: device config object is required")
 	}
-	linkURLs, err := fieldStringList(v, "linkURLs", "linkURL")
+	rawLinkURLs, err := fieldStringList(v, "linkURLs", "linkURL")
 	if err != nil {
 		return nil, err
 	}
-	if len(linkURLs) == 0 {
+	if len(rawLinkURLs) == 0 {
 		return nil, errors.New("welocal: device.linkURLs is required")
 	}
+	linkURLs := filterBrowserLinkURLs(rawLinkURLs)
 	services, err := parseServices(v.Get("services"))
 	if err != nil {
 		return nil, err
@@ -404,6 +407,27 @@ func parseDeviceConfig(v js.Value, defaultDirect relay.DirectConfig) (*sdk.Devic
 		Direct:           direct,
 		Services:         services,
 	}, nil
+}
+
+func filterBrowserLinkURLs(urls []string) []string {
+	kept := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err == nil && strings.EqualFold(u.Scheme, "ssh") {
+			consoleWarn("welocal: ssh link is not supported in browser/wasm, ignoring " + raw)
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	return kept
+}
+
+func consoleWarn(msg string) {
+	console := js.Global().Get("console")
+	if console.IsUndefined() || console.IsNull() {
+		return
+	}
+	console.Call("warn", msg)
 }
 
 func parseServices(v js.Value) (map[string]http.Handler, error) {

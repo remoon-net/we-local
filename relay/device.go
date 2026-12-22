@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,8 +29,9 @@ const (
 
 // DeviceConfig configures the salt-linker device side.
 type DeviceConfig struct {
-	// LinkURL is the full linker link WebSocket URL:
-	// wss://<linker>/api/salt/link/{ep}/{token}.
+	// LinkURL is the full linker link URL. Native builds accept the
+	// salt-linker WebSocket URL wss://<linker>/api/salt/link/{ep}/{token}
+	// and reverse SSH tunnels ssh://user:pass@sshd.host:22/80/127.0.0.1.
 	LinkURL string
 	// LinkURLs lists additional linkers to connect to concurrently. LinkURL,
 	// when set, is tried as well.
@@ -295,6 +298,14 @@ func deviceBackoff(cfg DeviceConfig) (time.Duration, time.Duration) {
 }
 
 func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.Context, carrier.Carrier)) error {
+	u, err := url.Parse(linkURL)
+	if err != nil {
+		return fmt.Errorf("relay: parse link url: %w", err)
+	}
+	if strings.EqualFold(u.Scheme, "ssh") {
+		return serveSSHDeviceOnce(ctx, u, handler)
+	}
+
 	conn, resp, err := websocket.Dial(ctx, linkURL, &websocket.DialOptions{
 		Subprotocols: []string{linkSubprotocol, linkSubprotocol2},
 	})
@@ -319,10 +330,17 @@ func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.C
 	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
 		serveWhip(ctx, w, r, handler)
 	})
+	return serveDeviceHTTP(ctx, sess, mux, func() {
+		_ = sess.Close()
+		_ = conn.CloseNow()
+	})
+}
+
+func serveDeviceHTTP(ctx context.Context, ln net.Listener, handler http.Handler, cleanup func()) error {
 	var connsMu sync.Mutex
 	conns := make(map[net.Conn]struct{})
 	srv := &http.Server{
-		Handler: mux,
+		Handler: handler,
 		ConnState: func(c net.Conn, state http.ConnState) {
 			connsMu.Lock()
 			defer connsMu.Unlock()
@@ -336,21 +354,22 @@ func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.C
 	}
 
 	stop := context.AfterFunc(ctx, func() {
-		// Expire all link yamux streams before closing the session. Under the
-		// cooperative wasm scheduler a Stream.Read blocked in WAIT spins once
-		// shutdownCh closes, freezing the page.
+		// Expire all link streams/connections before closing the session. Under
+		// the cooperative wasm scheduler a Stream.Read blocked in WAIT spins
+		// once shutdownCh closes, freezing the page.
 		connsMu.Lock()
 		for c := range conns {
 			_ = c.SetDeadline(time.Now())
 		}
 		connsMu.Unlock()
 		_ = srv.Close()
-		_ = sess.Close()
-		_ = conn.CloseNow()
+		if cleanup != nil {
+			cleanup()
+		}
 	})
 	defer stop()
 
-	err = srv.Serve(sess)
+	err := srv.Serve(ln)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
 		return err
 	}
