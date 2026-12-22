@@ -325,3 +325,56 @@ func TestManagerRunReturnsOnContextCancel(t *testing.T) {
 		t.Fatalf("Run err = %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestManagerInvokesOnSession(t *testing.T) {
+	m := newMockLinker(t)
+	hostID, visitorID := deviceTestIdentities(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeDevice(ctx, DeviceConfig{
+			LinkURL:    m.wsURL + "/api/salt/link/ep1/token-ep1",
+			Handler:    echoDeviceHandler(hostID, visitorID),
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		})
+	}()
+	m.waitLink(t, "ep1", 2*time.Second)
+
+	got := make(chan *tunnel.Session, 1)
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{m.wsURL + "/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitorID,
+			PeerPublic:       hostID.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 3 * time.Second,
+			Session:          tunnel.SessionConfig{IdleTimeout: -1},
+		},
+		ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 50 * time.Millisecond,
+		OnSession: func(sess *tunnel.Session) {
+			select {
+			case got <- sess:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	go func() { _ = mgr.Run(ctx) }()
+
+	select {
+	case sess := <-got:
+		if sess == nil {
+			t.Fatal("OnSession received nil session")
+		}
+		echoOverSession(t, sess, "on-session")
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnSession was not called")
+	}
+}

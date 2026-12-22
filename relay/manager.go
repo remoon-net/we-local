@@ -42,6 +42,9 @@ type ManagerConfig struct {
 	// ReconnectMin and ReconnectMax bound the reconnect backoff.
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
+	// OnSession is called in its own goroutine for every established
+	// outbound session. It may block for the lifetime of the session.
+	OnSession func(*tunnel.Session)
 }
 
 // Manager maintains a session to a peer: it dials through the first reachable
@@ -160,6 +163,9 @@ func (m *Manager) Run(ctx context.Context) error {
 			return nil
 		}
 		backoff = minBackoff
+		if cfg.OnSession != nil {
+			go cfg.OnSession(sess)
+		}
 
 		sessionCtx, sessionCancel := context.WithCancel(runCtx)
 		directDone := make(chan error, 1)

@@ -183,6 +183,9 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	if hasManager {
 		t.Fatal("UpdatePeer removing whipURLs did not close the manager")
 	}
+	if err := do(100 * time.Millisecond); !errors.Is(err, ErrPeerNotConnected) {
+		t.Fatalf("Do without manager or inbound session err = %v, want ErrPeerNotConnected", err)
+	}
 
 	if err := node.UpdatePeer(PeerConfig{Name: "missing"}); err == nil {
 		t.Fatal("UpdatePeer on missing peer succeeded")
@@ -464,6 +467,113 @@ func TestNodePairingModeInboundHandshake(t *testing.T) {
 	}
 
 	_ = sess.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleCarrier did not exit after session close")
+	}
+}
+
+func TestNodeReusesInboundSessionForOutboundRequests(t *testing.T) {
+	hostID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate host identity: %v", err)
+	}
+	visitorID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate visitor identity: %v", err)
+	}
+
+	node, err := NewNode(&testConfig{})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	if err := node.SetDeviceOptions(DeviceOptions{TransportMode: tunnel.TransportRelay | tunnel.TransportDirect}); err != nil {
+		t.Fatalf("SetDeviceOptions: %v", err)
+	}
+	if err := node.AddPeer(PeerConfig{
+		Name: "alice",
+		ManagerConfig: relay.ManagerConfig{
+			Dial: tunnel.DialConfig{
+				Identity:    hostID,
+				PeerPublic:  visitorID.Public,
+				PairingCode: "123456",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("AddPeer: %v", err)
+	}
+
+	p := carrier.NewMemoryPair(64)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		node.handleCarrier(ctx, p.B)
+		close(done)
+	}()
+
+	sess, err := tunnel.Dial(ctx, p.A, tunnel.DialConfig{
+		Identity:         visitorID,
+		PeerPublic:       hostID.Public,
+		PairingCode:      "123456",
+		HandshakeTimeout: 2 * time.Second,
+		Session:          tunnel.SessionConfig{IdleTimeout: -1},
+	})
+	if err != nil {
+		t.Fatalf("tunnel.Dial: %v", err)
+	}
+	defer sess.Close()
+
+	gw, err := gateway.NewNode(gateway.NodeConfig{
+		Services: map[string]http.Handler{
+			"echo": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "ok")
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("gateway.NewNode: %v", err)
+	}
+	defer func() { _ = gw.Close() }()
+	gwDone := make(chan struct{})
+	go func() {
+		_ = gw.ServeSession(ctx, sess)
+		close(gwDone)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		reqCtx, reqCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://echo.alice.we.localhost/", nil)
+		if err != nil {
+			reqCancel()
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := node.Do(req)
+		if err == nil {
+			body, readErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			reqCancel()
+			if readErr == nil && resp.StatusCode == http.StatusOK && string(body) == "ok" {
+				break
+			}
+		} else {
+			reqCancel()
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("inbound-only peer request failed: err=%v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	_ = sess.Close()
+	select {
+	case <-gwDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway ServeSession did not exit after session close")
+	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):

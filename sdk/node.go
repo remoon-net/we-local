@@ -25,6 +25,10 @@ const (
 	PeerTransportDirect = "direct"
 )
 
+// ErrPeerNotConnected reports an outbound request to a peer that has neither an
+// outbound manager nor an active inbound session.
+var ErrPeerNotConnected = errors.New("welocal: peer not connected")
+
 // PeerStatus describes the current tunnel connection state of one peer.
 type PeerStatus struct {
 	Name       string
@@ -187,13 +191,55 @@ func (n *Node) currentPeers() []PeerConfig {
 }
 
 func (n *Node) friendSources() map[string]gateway.SessionSource {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	sources := make(map[string]gateway.SessionSource, len(n.managers))
-	for name, mgr := range n.managers {
-		sources[name] = mgr
+	n.peersMu.RLock()
+	defer n.peersMu.RUnlock()
+	sources := make(map[string]gateway.SessionSource, len(n.peers))
+	for name := range n.peers {
+		sources[name] = peerSessionSource{node: n, name: name}
 	}
 	return sources
+}
+
+// peerSessionSource resolves a peer's session, preferring an active inbound
+// session and otherwise using the outbound manager. Peers without an outbound
+// manager and without an active inbound session report ErrPeerNotConnected.
+type peerSessionSource struct {
+	node *Node
+	name string
+}
+
+func (s peerSessionSource) Session(ctx context.Context) (*tunnel.Session, error) {
+	n := s.node
+	for {
+		n.mu.Lock()
+		if n.closed {
+			n.mu.Unlock()
+			return nil, errors.New("welocal: node is closed")
+		}
+		mgr := n.managers[s.name]
+		var inbound *tunnel.Session
+		for sess, peerName := range n.inbound {
+			if peerName == s.name && sessionActive(sess) {
+				inbound = sess
+				break
+			}
+		}
+		n.mu.Unlock()
+		if inbound != nil {
+			return inbound, nil
+		}
+		if mgr == nil {
+			return nil, ErrPeerNotConnected
+		}
+		sess, err := mgr.Session(ctx)
+		if err == nil {
+			return sess, nil
+		}
+		if errors.Is(err, relay.ErrManagerClosed) && ctx.Err() == nil {
+			continue
+		}
+		return nil, err
+	}
 }
 
 func (n *Node) serviceHandlers() map[string]http.Handler {
@@ -325,7 +371,17 @@ func (n *Node) startManagerLocked(name string) {
 		if len(peer.WhipURLs) == 0 {
 			return relay.ManagerConfig{}, fmt.Errorf("welocal: peer %q requires whipURLs", name)
 		}
-		return peer.ManagerConfig, nil
+		cfg := peer.ManagerConfig
+		ip := peer.IP
+		if ip == "" {
+			ip = DefaultPeerIP
+		}
+		cfg.OnSession = func(sess *tunnel.Session) {
+			sctx, cancel := context.WithCancel(n.ctx)
+			defer cancel()
+			_ = n.gateway.ServeSessionRemote(sctx, sess, ip)
+		}
+		return cfg, nil
 	})
 	if err != nil {
 		return
