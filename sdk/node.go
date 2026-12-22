@@ -17,6 +17,7 @@ import (
 
 type linkWorker struct {
 	cancel context.CancelFunc
+	link   *relay.DeviceLink
 }
 
 const (
@@ -33,6 +34,12 @@ type PeerStatus struct {
 	Outbound   bool
 	Inbound    bool
 	SessionID  string
+}
+
+// LinkStatus describes the current connection state of one device link URL.
+type LinkStatus struct {
+	Connected bool
+	Err       error
 }
 
 // Node is a running we-local node built from a Config. NewNode consumes Config
@@ -259,6 +266,23 @@ func (n *Node) PeerStatus(name string) (PeerStatus, bool) {
 	return status, true
 }
 
+// LinkStatuses reports the connection state of every active device link URL.
+// URLs that are not configured are omitted.
+func (n *Node) LinkStatuses() map[string]LinkStatus {
+	n.mu.Lock()
+	workers := make(map[string]*linkWorker, len(n.links))
+	for linkURL, w := range n.links {
+		workers[linkURL] = w
+	}
+	n.mu.Unlock()
+	statuses := make(map[string]LinkStatus, len(workers))
+	for linkURL, w := range workers {
+		st := w.link.Status()
+		statuses[linkURL] = LinkStatus{Connected: st.Connected, Err: st.Err}
+	}
+	return statuses
+}
+
 // PeerStatuses returns the connection state of every configured peer.
 func (n *Node) PeerStatuses() map[string]PeerStatus {
 	n.peersMu.RLock()
@@ -416,12 +440,13 @@ func (n *Node) startLinkLocked(linkURL string) {
 		return
 	}
 	lctx, cancel := context.WithCancel(n.ctx)
-	worker := &linkWorker{cancel: cancel}
+	link := relay.NewDeviceLink(linkURL, n.deviceConfig)
+	worker := &linkWorker{cancel: cancel, link: link}
 	n.links[linkURL] = worker
 	n.wg.Add(1)
 	go func() {
 		defer n.wg.Done()
-		_ = relay.ServeDeviceLink(lctx, linkURL, n.deviceConfig)
+		_ = link.Run(lctx)
 		n.mu.Lock()
 		if n.links[linkURL] == worker {
 			delete(n.links, linkURL)

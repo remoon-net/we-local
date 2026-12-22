@@ -44,6 +44,49 @@ type DeviceConfig struct {
 	BackoffMax time.Duration
 }
 
+// DeviceLinkStatus describes the current state of one device link connection.
+type DeviceLinkStatus struct {
+	Connected bool
+	Err       error
+}
+
+// DeviceLink supervises one link URL and exposes its connection status.
+type DeviceLink struct {
+	linkURL string
+	cfgFn   func() (DeviceConfig, error)
+
+	mu        sync.Mutex
+	connected bool
+	err       error
+}
+
+// NewDeviceLink creates a link worker for linkURL. cfg is consulted on each
+// connect attempt. Call Run to start serving the link.
+func NewDeviceLink(linkURL string, cfg func() (DeviceConfig, error)) *DeviceLink {
+	return &DeviceLink{linkURL: linkURL, cfgFn: cfg}
+}
+
+// Status returns the current connection state of the link.
+func (l *DeviceLink) Status() DeviceLinkStatus {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return DeviceLinkStatus{Connected: l.connected, Err: l.err}
+}
+
+func (l *DeviceLink) markConnected() {
+	l.mu.Lock()
+	l.connected = true
+	l.err = nil
+	l.mu.Unlock()
+}
+
+func (l *DeviceLink) markFailed(err error) {
+	l.mu.Lock()
+	l.connected = false
+	l.err = err
+	l.mu.Unlock()
+}
+
 // ServeDevice keeps the link WebSocket connected to salt-linker, serving the
 // API salt-linker proxies to the device over yamux: HTTP requests arrive as
 // yamux streams, and friend whip upgrades are accepted as tunnel carriers.
@@ -218,12 +261,18 @@ func serveDeviceLink(ctx context.Context, linkURL string, cfg DeviceConfig) erro
 }
 
 func serveDeviceLinkWithConfig(ctx context.Context, linkURL string, cfgFn func() (DeviceConfig, error)) error {
+	return NewDeviceLink(linkURL, cfgFn).Run(ctx)
+}
+
+// Run keeps the link connected until ctx is done or the link URL is no
+// longer configured.
+func (l *DeviceLink) Run(ctx context.Context) error {
 	backoff := time.Duration(0)
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		cfg, err := cfgFn()
+		cfg, err := l.cfgFn()
 		if err != nil {
 			if backoff <= 0 {
 				backoff = defaultBackoffMin
@@ -237,7 +286,7 @@ func serveDeviceLinkWithConfig(ctx context.Context, linkURL string, cfgFn func()
 		if cfg.Handler == nil {
 			return errors.New("relay: whip handler is required")
 		}
-		if !deviceLinkConfigured(linkURL, cfg) {
+		if !deviceLinkConfigured(l.linkURL, cfg) {
 			return nil
 		}
 		minBackoff, maxBackoff := deviceBackoff(cfg)
@@ -248,10 +297,14 @@ func serveDeviceLinkWithConfig(ctx context.Context, linkURL string, cfgFn func()
 			backoff = maxBackoff
 		}
 		start := time.Now()
-		_ = serveDeviceOnce(ctx, linkURL, cfg.Handler)
+		err = serveDeviceOnce(ctx, l.linkURL, cfg.Handler, l.markConnected)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if err == nil {
+			err = errors.New("relay: link closed")
+		}
+		l.markFailed(err)
 		if time.Since(start) >= maxBackoff {
 			backoff = minBackoff
 		}
@@ -297,13 +350,13 @@ func deviceBackoff(cfg DeviceConfig) (time.Duration, time.Duration) {
 	return minBackoff, maxBackoff
 }
 
-func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.Context, carrier.Carrier)) error {
+func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.Context, carrier.Carrier), onConnected func()) error {
 	u, err := url.Parse(linkURL)
 	if err != nil {
 		return fmt.Errorf("relay: parse link url: %w", err)
 	}
 	if strings.EqualFold(u.Scheme, "ssh") {
-		return serveSSHDeviceOnce(ctx, u, handler)
+		return serveSSHDeviceOnce(ctx, u, handler, onConnected)
 	}
 
 	conn, resp, err := websocket.Dial(ctx, linkURL, &websocket.DialOptions{
@@ -330,6 +383,9 @@ func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.C
 	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
 		serveWhip(ctx, w, r, handler)
 	})
+	if onConnected != nil {
+		onConnected()
+	}
 	return serveDeviceHTTP(ctx, sess, mux, func() {
 		_ = sess.Close()
 		_ = conn.CloseNow()

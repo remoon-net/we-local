@@ -49,6 +49,59 @@ func TestServeDeviceWithConfigUsesNewLinkOnReconnect(t *testing.T) {
 	}
 }
 
+func TestDeviceLinkReportsStatus(t *testing.T) {
+	m := newMockLinker(t)
+	linkURL := m.wsURL + "/api/salt/link/ep1/token-ep1"
+	link := NewDeviceLink(linkURL, func() (DeviceConfig, error) {
+		return DeviceConfig{
+			LinkURL:    linkURL,
+			Handler:    func(context.Context, carrier.Carrier) {},
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- link.Run(ctx) }()
+
+	waitConnected := func(want bool) DeviceLinkStatus {
+		t.Helper()
+		timeout := time.After(2 * time.Second)
+		for {
+			st := link.Status()
+			if st.Connected == want {
+				return st
+			}
+			select {
+			case <-timeout:
+				t.Fatalf("timed out waiting for connected=%v (status=%+v)", want, st)
+				return DeviceLinkStatus{}
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+
+	if st := waitConnected(true); st.Err != nil {
+		t.Fatalf("connected status err = %v", st.Err)
+	}
+	sess := m.waitLink(t, "ep1", 2*time.Second)
+	_ = sess.Close()
+	if st := waitConnected(false); st.Err == nil {
+		t.Fatal("disconnected status err = nil")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("DeviceLink.Run err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DeviceLink.Run did not stop")
+	}
+}
+
 func TestManagerWithConfigReloadsOnReconnect(t *testing.T) {
 	m := newMockLinker(t)
 	hostID, visitorID := deviceTestIdentities(t)

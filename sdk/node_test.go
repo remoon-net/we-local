@@ -253,11 +253,17 @@ func TestNodeImperativeDeviceOperations(t *testing.T) {
 	if err := node.AddLinkURL("ws://127.0.0.1:1/api/salt/link/ep1/token"); err != nil {
 		t.Fatalf("AddLinkURL: %v", err)
 	}
+	if _, ok := node.LinkStatuses()["ws://127.0.0.1:1/api/salt/link/ep1/token"]; !ok {
+		t.Fatal("LinkStatuses missing added link")
+	}
 	if err := node.AddLinkURL("ws://127.0.0.1:1/api/salt/link/ep1/token"); err == nil {
 		t.Fatal("duplicate AddLinkURL succeeded")
 	}
 	if err := node.SetLinkURLs([]string{"ws://127.0.0.1:1/api/salt/link/ep2/token"}); err != nil {
 		t.Fatalf("SetLinkURLs: %v", err)
+	}
+	if statuses := node.LinkStatuses(); len(statuses) != 1 {
+		t.Fatalf("LinkStatuses = %v, want only ep2", statuses)
 	}
 	node.mu.Lock()
 	links := len(node.links)

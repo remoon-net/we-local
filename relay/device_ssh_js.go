@@ -12,6 +12,6 @@ import (
 
 var errSSHUnsupported = errors.New("relay: ssh link is not supported in wasm")
 
-func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Context, carrier.Carrier)) error {
+func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Context, carrier.Carrier), onConnected func()) error {
 	return errSSHUnsupported
 }

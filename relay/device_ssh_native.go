@@ -19,7 +19,7 @@ import (
 // serveSSHDeviceOnce dials sshd described by u and starts a reverse TCP
 // forward (ssh -R) exposing the device whip handler.
 // URL format: ssh://user:pass@sshd.host:22/80/127.0.0.1
-func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Context, carrier.Carrier)) error {
+func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Context, carrier.Carrier), onConnected func()) error {
 	user := ""
 	pass := ""
 	if u.User != nil {
@@ -74,6 +74,9 @@ func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Co
 	whip := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveWhip(ctx, w, r, handler)
 	})
+	if onConnected != nil {
+		onConnected()
+	}
 	return serveDeviceHTTP(ctx, ln, whip, func() {
 		_ = client.Close()
 		_ = ln.Close()
