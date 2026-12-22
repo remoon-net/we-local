@@ -580,3 +580,111 @@ func TestNodeReusesInboundSessionForOutboundRequests(t *testing.T) {
 		t.Fatal("handleCarrier did not exit after session close")
 	}
 }
+
+func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     relay.Policy
+		wantDirect bool
+	}{
+		{name: "relay_only", policy: relay.PolicyRelayOnly, wantDirect: false},
+		{name: "auto", policy: relay.PolicyAuto, wantDirect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostID, err := tunnel.GenerateIdentity()
+			if err != nil {
+				t.Fatalf("generate host identity: %v", err)
+			}
+			visitorID, err := tunnel.GenerateIdentity()
+			if err != nil {
+				t.Fatalf("generate visitor identity: %v", err)
+			}
+
+			node, err := NewNode(&testConfig{})
+			if err != nil {
+				t.Fatalf("NewNode: %v", err)
+			}
+			t.Cleanup(func() { _ = node.Close() })
+			if err := node.SetDeviceOptions(DeviceOptions{
+				TransportMode: tunnel.TransportRelay | tunnel.TransportDirect,
+				Direct: relay.DirectConfig{
+					Policy:          relay.PolicyAuto,
+					IncludeLoopback: true,
+					Timeout:         3 * time.Second,
+					RetryMin:        20 * time.Millisecond,
+					RetryMax:        100 * time.Millisecond,
+				},
+			}); err != nil {
+				t.Fatalf("SetDeviceOptions: %v", err)
+			}
+			if err := node.AddPeer(PeerConfig{
+				Name: "alice",
+				ManagerConfig: relay.ManagerConfig{
+					Dial: tunnel.DialConfig{
+						Identity:    hostID,
+						PeerPublic:  visitorID.Public,
+						PairingCode: "123456",
+					},
+					Direct: relay.DirectConfig{
+						Policy:          tc.policy,
+						IncludeLoopback: true,
+						Timeout:         3 * time.Second,
+						RetryMin:        20 * time.Millisecond,
+						RetryMax:        100 * time.Millisecond,
+					},
+				},
+			}); err != nil {
+				t.Fatalf("AddPeer: %v", err)
+			}
+
+			p := carrier.NewMemoryPair(64)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				node.handleCarrier(ctx, p.B)
+				close(done)
+			}()
+
+			sess, err := tunnel.Dial(ctx, p.A, tunnel.DialConfig{
+				Identity:         visitorID,
+				PeerPublic:       hostID.Public,
+				PairingCode:      "123456",
+				HandshakeTimeout: 2 * time.Second,
+				Session:          tunnel.SessionConfig{IdleTimeout: -1},
+			})
+			if err != nil {
+				t.Fatalf("tunnel.Dial: %v", err)
+			}
+			defer sess.Close()
+
+			go func() {
+				_ = relay.RunDirect(ctx, sess, true, relay.DirectConfig{
+					Policy:          relay.PolicyAuto,
+					IncludeLoopback: true,
+					Timeout:         3 * time.Second,
+					RetryMin:        20 * time.Millisecond,
+					RetryMax:        100 * time.Millisecond,
+				})
+			}()
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if sess.DirectActive() == tc.wantDirect {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if sess.DirectActive() != tc.wantDirect {
+				t.Fatalf("direct active = %v, want %v", sess.DirectActive(), tc.wantDirect)
+			}
+
+			_ = sess.Close()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handleCarrier did not exit after session close")
+			}
+		})
+	}
+}

@@ -726,6 +726,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	defer sess.Close()
 
 	remoteIP := ""
+	direct := opts.Direct
 	if name, peerStatic := matched.get(); name != "" {
 		if !n.trackInbound(name, sess) {
 			return
@@ -733,6 +734,9 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 		defer n.untrackInbound(sess)
 		if peer, ok := n.peerConfig(name); ok {
 			remoteIP = peer.IP
+			if directConfigured(peer.Direct) {
+				direct = peer.Direct
+			}
 			if peer.Pairing && len(peerStatic) > 0 && !bytes.Equal(peer.Dial.PeerPublic, peerStatic) {
 				peer.Dial.PeerPublic = append([]byte(nil), peerStatic...)
 				n.peersMu.Lock()
@@ -751,7 +755,7 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 	sctx, scancel := context.WithCancel(hctx)
 	defer scancel()
 	go func() {
-		_ = relay.RunDirect(sctx, sess, false, opts.Direct)
+		_ = relay.RunDirect(sctx, sess, false, direct)
 	}()
 	if remoteIP != "" {
 		_ = n.gateway.ServeSessionRemote(sctx, sess, remoteIP)
