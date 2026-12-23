@@ -322,3 +322,122 @@ func TestSessionCloseDirectFallsBackToRelay(t *testing.T) {
 		t.Fatal("direct still active after CloseDirect")
 	}
 }
+
+func TestRunDirectOnlyBlocksRelayData(t *testing.T) {
+	dialSess, acceptSess := newPolicySessionPair(t)
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer streamCancel()
+	dialStream, err := dialSess.OpenStream(streamCtx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer dialStream.Close()
+	acceptStream, err := acceptSess.AcceptStream(streamCtx)
+	if err != nil {
+		t.Fatalf("accept stream: %v", err)
+	}
+	defer acceptStream.Close()
+
+	entered := make(chan struct{})
+	overrideConnectAttempt(t, func(ctx context.Context, _ *tunnel.Session, _ bool, _ DirectConfig) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	runCtx, runCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- RunDirect(runCtx, dialSess, true, DirectConfig{Policy: PolicyDirectOnly})
+	}()
+	defer func() {
+		runCancel()
+		<-done
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("direct attempt did not start")
+	}
+
+	if _, err := acceptStream.Write([]byte("blocked")); err != nil {
+		t.Fatalf("accept write: %v", err)
+	}
+	_ = dialStream.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := dialStream.Read(make([]byte, 16)); err == nil {
+		t.Fatalf("dial read %d bytes over relay under direct_only", n)
+	}
+}
+
+func TestManagerDirectOnlyBlocksRelayBeforeDirectReady(t *testing.T) {
+	m := newMockLinker(t)
+	hostID, visitorID := deviceTestIdentities(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = ServeDevice(ctx, DeviceConfig{
+			LinkURL:    m.wsURL + "/api/salt/link/ep1/token-ep1",
+			Handler:    echoDeviceHandler(hostID, visitorID),
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		})
+	}()
+	m.waitLink(t, "ep1", 2*time.Second)
+
+	var attempts atomic.Int32
+	overrideConnectAttempt(t, func(attemptCtx context.Context, _ *tunnel.Session, _ bool, _ DirectConfig) error {
+		attempts.Add(1)
+		<-attemptCtx.Done()
+		return attemptCtx.Err()
+	})
+
+	got := make(chan *tunnel.Session, 1)
+	mgr, err := NewManager(ManagerConfig{
+		WhipURLs: []string{m.wsURL + "/api/salt/whip/ep1"},
+		Dial: tunnel.DialConfig{
+			Identity:         visitorID,
+			PeerPublic:       hostID.Public,
+			PairingCode:      "123456",
+			HandshakeTimeout: 3 * time.Second,
+			Session:          tunnel.SessionConfig{IdleTimeout: -1},
+		},
+		Direct:       DirectConfig{Policy: PolicyDirectOnly},
+		ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 50 * time.Millisecond,
+		OnSession: func(sess *tunnel.Session) {
+			select {
+			case got <- sess:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	go func() { _ = mgr.Run(ctx) }()
+
+	var sess *tunnel.Session
+	select {
+	case sess = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnSession was not called")
+	}
+
+	stream, err := sess.OpenStream(context.Background())
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	defer stream.Close()
+	if _, err := stream.Write([]byte("blocked-before-direct")); err != nil {
+		t.Fatalf("stream write: %v", err)
+	}
+	_ = stream.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, err := stream.Read(make([]byte, 32)); err == nil {
+		t.Fatalf("read %d bytes over relay before direct was ready", n)
+	}
+	if attempts.Load() == 0 {
+		t.Fatal("direct attempt never started")
+	}
+}

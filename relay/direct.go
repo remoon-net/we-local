@@ -382,6 +382,9 @@ func ConnectDirect(ctx context.Context, sess *tunnel.Session, offerer bool, cfg 
 // direct_only, until direct fails and the session is closed).
 func RunDirect(ctx context.Context, sess *tunnel.Session, offerer bool, cfg DirectConfig) error {
 	policy := cfg.policy()
+	if policy == PolicyDirectOnly {
+		sess.RequireDirect()
+	}
 	if policy == PolicyRelayOnly {
 		select {
 		case <-ctx.Done():

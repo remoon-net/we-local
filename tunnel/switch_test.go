@@ -157,3 +157,62 @@ func TestSessionUseDirectUnavailable(t *testing.T) {
 		t.Fatalf("UseDirect err = %v, want ErrDirectUnavail", err)
 	}
 }
+
+func TestSessionRequireDirectBlocksRelayData(t *testing.T) {
+	dialSess, acceptSess := newSessionPair(t)
+	dialStream, acceptStream := openStreamPair(t, dialSess, acceptSess)
+	dialSess.RequireDirect()
+
+	if _, err := acceptStream.Write([]byte("from-accept")); err != nil {
+		t.Fatalf("accept write: %v", err)
+	}
+	if err := dialStream.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatalf("set dial deadline: %v", err)
+	}
+	buf := make([]byte, 64)
+	if n, err := dialStream.Read(buf); err == nil {
+		t.Fatalf("dial read %d bytes over relay while direct required", n)
+	}
+
+	if _, err := dialStream.Write([]byte("from-dial")); err != nil {
+		t.Fatalf("dial write: %v", err)
+	}
+	if err := acceptStream.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatalf("set accept deadline: %v", err)
+	}
+	if n, err := acceptStream.Read(buf); err == nil {
+		t.Fatalf("accept read %d bytes over relay while direct required", n)
+	}
+
+	direct := carrier.NewMemoryPair(64)
+	if err := dialSess.UseDirect(direct.B); err != nil {
+		t.Fatalf("dial UseDirect: %v", err)
+	}
+	if err := acceptSess.UseDirect(direct.A); err != nil {
+		t.Fatalf("accept UseDirect: %v", err)
+	}
+	_ = dialStream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = acceptStream.SetReadDeadline(time.Now().Add(3 * time.Second))
+
+	marker := []byte("after-direct")
+	if _, err := dialStream.Write(marker); err != nil {
+		t.Fatalf("dial write after direct: %v", err)
+	}
+	var got []byte
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		n, err := acceptStream.Read(buf)
+		if n > 0 {
+			got = append(got, buf[:n]...)
+		}
+		if bytes.Contains(got, marker) {
+			break
+		}
+		if err != nil {
+			break
+		}
+	}
+	if !bytes.Contains(got, marker) {
+		t.Fatalf("after-direct data = %q, want marker %q", got, marker)
+	}
+}

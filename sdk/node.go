@@ -814,6 +814,9 @@ func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
 
 	sctx, scancel := context.WithCancel(hctx)
 	defer scancel()
+	if direct.Policy == relay.PolicyDirectOnly {
+		sess.RequireDirect()
+	}
 	go func() {
 		_ = relay.RunDirect(sctx, sess, false, direct)
 	}()

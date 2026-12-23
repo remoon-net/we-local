@@ -163,6 +163,9 @@ func (m *Manager) Run(ctx context.Context) error {
 			return nil
 		}
 		backoff = minBackoff
+		if cfg.Direct.Policy == PolicyDirectOnly {
+			sess.RequireDirect()
+		}
 		if cfg.OnSession != nil {
 			go cfg.OnSession(sess)
 		}

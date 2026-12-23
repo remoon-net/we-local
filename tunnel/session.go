@@ -55,10 +55,11 @@ type Session struct {
 	streamsMu sync.Mutex
 	streams   map[net.Conn]struct{}
 
-	carrierMu    sync.Mutex
-	direct       carrier.Carrier
-	preferDirect bool
-	relayClosed  bool
+	carrierMu     sync.Mutex
+	direct        carrier.Carrier
+	preferDirect  bool
+	relayClosed   bool
+	requireDirect bool
 
 	directFirst chan struct{}
 	directOnce  sync.Once
@@ -382,6 +383,21 @@ func (s *Session) CloseDirect() error {
 	return err
 }
 
+// RequireDirect blocks application data on the relay carrier until a direct
+// carrier is active. Control records (including direct signaling) still use
+// the relay so the direct carrier can be established.
+func (s *Session) RequireDirect() {
+	s.carrierMu.Lock()
+	s.requireDirect = true
+	s.carrierMu.Unlock()
+}
+
+func (s *Session) blocksRelayData() bool {
+	s.carrierMu.Lock()
+	defer s.carrierMu.Unlock()
+	return s.requireDirect && !(s.direct != nil && s.preferDirect)
+}
+
 // CloseRelay closes the relay carrier after a direct switch. It is idempotent.
 func (s *Session) CloseRelay() error {
 	s.carrierMu.Lock()
@@ -507,6 +523,7 @@ func (s *Session) writePacket(pkt []byte) {
 	direct := s.direct
 	useDirect := direct != nil && s.preferDirect
 	relayClosed := s.relayClosed
+	requireDirect := s.requireDirect
 	s.carrierMu.Unlock()
 
 	if useDirect {
@@ -524,6 +541,11 @@ func (s *Session) writePacket(pkt []byte) {
 
 	if relayClosed {
 		s.closeWithErr(io.ErrClosedPipe)
+		return
+	}
+	if requireDirect {
+		// Hold application data until the direct carrier is active; KCP
+		// retransmits dropped packets once direct is up.
 		return
 	}
 
@@ -602,6 +624,9 @@ func (s *Session) relayReadLoop() {
 				return
 			}
 			s.enqueueControl(msg)
+			continue
+		}
+		if s.blocksRelayData() {
 			continue
 		}
 		s.input(plain)
