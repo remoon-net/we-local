@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,202 @@ process.exit(out.ok ? 0 : 1);
 	}
 	if runErr != nil {
 		t.Fatalf("node exited with error: %v\n%s", runErr, out)
+	}
+	cancel()
+}
+
+func nodeWrtcEnv() []string {
+	var dirs []string
+	if nodePath := os.Getenv("NODE_PATH"); nodePath != "" {
+		dirs = append(dirs, filepath.SplitList(nodePath)...)
+	}
+	for _, rel := range []string{"../sdk/js/node_modules", "../node_modules"} {
+		if _, err := os.Stat(filepath.Join(rel, "wrtc")); err != nil {
+			continue
+		}
+		if abs, err := filepath.Abs(rel); err == nil {
+			dirs = append(dirs, abs)
+		}
+	}
+	env := os.Environ()
+	if len(dirs) > 0 {
+		env = append(env, "NODE_PATH="+strings.Join(dirs, string(os.PathListSeparator)))
+	}
+	return env
+}
+
+func TestSDKNodeDirect(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skipf("node not available: %v", err)
+	}
+	env := nodeWrtcEnv()
+	check := exec.Command("node", "-e", `require.resolve("wrtc")`)
+	check.Env = env
+	if err := check.Run(); err != nil {
+		t.Skipf("wrtc not installed: %v", err)
+	}
+	dir := buildSDKWasm(t)
+
+	m := newBrowserMockLinker(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hostID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate host identity: %v", err)
+	}
+	visitorID, err := tunnel.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate visitor identity: %v", err)
+	}
+	node, err := gateway.NewNode(gateway.NodeConfig{
+		Services: map[string]http.Handler{
+			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "echo:"+r.URL.RequestURI())
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	var directSeen atomic.Bool
+	go func() {
+		_ = relay.ServeDevice(ctx, relay.DeviceConfig{
+			LinkURL: m.wsURL + "/api/salt/link/ep-direct/token-ep-direct",
+			Handler: func(hctx context.Context, c carrier.Carrier) {
+				sess, err := tunnel.Accept(hctx, c, tunnel.AcceptConfig{
+					Identity:         hostID,
+					PeerPublic:       visitorID.Public,
+					PairingCode:      "123456",
+					TransportMode:    tunnel.TransportRelay | tunnel.TransportDirect,
+					HandshakeTimeout: 10 * time.Second,
+					Session:          tunnel.SessionConfig{IdleTimeout: -1},
+				})
+				if err != nil {
+					return
+				}
+				defer sess.Close()
+				sctx, scancel := context.WithCancel(hctx)
+				defer scancel()
+				go func() {
+					_ = node.ServeSession(sctx, sess)
+				}()
+				go func() {
+					ticker := time.NewTicker(50 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-sctx.Done():
+							return
+						case <-ticker.C:
+							if sess.DirectActive() {
+								directSeen.Store(true)
+								return
+							}
+						}
+					}
+				}()
+				_ = relay.RunDirect(sctx, sess, false, relay.DirectConfig{
+					IncludeLoopback: true,
+					Policy:          relay.PolicyAuto,
+					Timeout:         20 * time.Second,
+					RetryMin:        50 * time.Millisecond,
+					RetryMax:        200 * time.Millisecond,
+				})
+			},
+			BackoffMin: 20 * time.Millisecond,
+			BackoffMax: 50 * time.Millisecond,
+		})
+	}()
+	m.waitLink(t, "ep-direct", 2*time.Second)
+
+	cfg := map[string]any{
+		"profiles": map[string]any{
+			"default": map[string]any{
+				"direct": map[string]any{
+					"includeLoopback": true,
+					"timeout":         20000,
+					"retryMin":        50,
+					"retryMax":        200,
+				},
+			},
+		},
+		"peers": map[string]any{
+			"alice": map[string]any{
+				"identity":     map[string]string{"private": hex.EncodeToString(visitorID.Private), "public": hex.EncodeToString(visitorID.Public)},
+				"peerPublic":   hex.EncodeToString(hostID.Public),
+				"pairingCode":  "123456",
+				"whipURLs":     []string{m.wsURL + "/api/salt/whip/ep-direct"},
+				"reconnectMin": 20,
+				"reconnectMax": 100,
+			},
+		},
+	}
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal node config: %v", err)
+	}
+
+	script := `import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const dir = process.argv[2];
+const cfg = JSON.parse(process.argv[3]);
+const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
+const out = { ok: false };
+try {
+  const node = await create(cfg);
+  out.webrtc = typeof globalThis.RTCPeerConnection === 'function';
+  for (let i = 0; i < 25; i++) {
+    const res = await node.fetch("http://echo.alice.we.localhost:8080/direct?i=" + i);
+    out.status = res.status;
+    out.text = await res.text();
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await node.close();
+  out.ok = true;
+} catch (err) {
+  out.error = String((err && err.stack) || err);
+}
+console.log("__RESULT__" + JSON.stringify(out));
+process.exit(out.ok ? 0 : 1);
+`
+	scriptPath := filepath.Join(dir, "run-direct.mjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write node script: %v", err)
+	}
+
+	runCtx, runCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer runCancel()
+	cmd := exec.CommandContext(runCtx, "node", scriptPath, dir, string(cfgJSON))
+	cmd.Env = env
+	out, runErr := cmd.CombinedOutput()
+	if runCtx.Err() != nil {
+		t.Fatalf("node direct e2e timed out: %v\n%s", runCtx.Err(), out)
+	}
+	var result map[string]any
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "__RESULT__") {
+			continue
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "__RESULT__")), &result); err != nil {
+			t.Fatalf("parse node result: %v\n%s", err, out)
+		}
+	}
+	if result == nil {
+		t.Fatalf("no result marker in node output (err=%v):\n%s", runErr, out)
+	}
+	if result["ok"] != true {
+		t.Fatalf("node direct e2e failed: result=%v\n%s", result, out)
+	}
+	if result["webrtc"] != true {
+		t.Fatalf("node polyfill did not install RTCPeerConnection: %v", result)
+	}
+	if result["status"] != float64(http.StatusOK) || result["text"] != "echo:/direct?i=24" {
+		t.Fatalf("node fetch result mismatch: %v", result)
+	}
+	if !directSeen.Load() {
+		t.Fatalf("direct transport was not established in Node\n%s", out)
 	}
 	cancel()
 }

@@ -34,6 +34,17 @@ async function setupNodeGlobals() {
   }
 }
 
+async function installNodeWebRTCPolyfill() {
+  if (!isNode() || globalThis.RTCPeerConnection) return;
+  const polyfillUrl = new URL("./wrtc-polyfill.js", import.meta.url);
+  const { installNodeWebRTCPolyfill: install } = await import(/* @vite-ignore */ polyfillUrl.href);
+  if (!install()) {
+    console.warn(
+      "we-local: optional dependency wrtc is not available; WebRTC direct transport is disabled in Node (install wrtc to enable it)",
+    );
+  }
+}
+
 async function readFileBytes(url) {
   const fs = globalThis.fs;
   if (fs?.promises?.readFile) {
@@ -51,6 +62,7 @@ async function ensureRuntime(wasmExecUrl) {
   if (!runtimePromise) {
     runtimePromise = (async () => {
       await setupNodeGlobals();
+      await installNodeWebRTCPolyfill();
       if (!globalThis.Go) {
         await import(wasmExecUrl.href);
       }

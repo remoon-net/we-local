@@ -232,7 +232,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 ```js
 const node = await create({
   profiles: {
-    default: { direct: { policy: "auto" } },           // Node 无 RTCPeerConnection 时默认 relay_only
+    default: { direct: { policy: "auto" } },           // 无 WebRTC（如 Node 未装 wrtc）时默认 relay_only
     relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" },
   },
   defaultProfile: "default",
@@ -267,6 +267,6 @@ await node.close();
 - 入站：`device` 存在时所有 peers 构成 allowlist；按 `KeyTag(peer.identity.public)` 分组建立 `AcceptConfig.Resolve` 映射（支持多个不同身份），`Verify` 按 `peerPublic` 匹配并校验 `psk`/`pairingCode`；同组 peer 使用各自 profile 的 `transportMode`，共享 identity 时必须一致。
 - `device` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Node.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
 - `node.close()` 返回 Promise，取消所有 Manager、关闭会话/设备连接与 transport。
-- 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 端无 `RTCPeerConnection`，profile 未显式配置 `direct.policy` 时默认 `relay_only`。
-- 测试：`browser/sdk_e2e_test.go`（Playwright：`create` + `node.fetch()` 访问 Go 节点、`create({device})` 暴露 handler）+ `browser/sdk_node_e2e_test.go`（Node wasm：同一节点同时出站 peer 与 `device`，验证 per-peer key、`fetch`、handler 与上游转发）。
+- 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 默认无 `RTCPeerConnection`，`sdk/js/index.js` 在实例化 wasm 前尝试加载可选依赖 `wrtc`（`wrtc-polyfill.js` 注入 `window` / `RTCPeerConnection` 等全局），安装后 Node 同样走 pion js/wasm 直连，否则 profile 未显式配置 `direct.policy` 时默认 `relay_only`。
+- 测试：`browser/sdk_e2e_test.go`（Playwright：`create` + `node.fetch()` 访问 Go 节点、`create({device})` 暴露 handler）+ `browser/sdk_node_e2e_test.go`（Node wasm：同一节点同时出站 peer 与 `device`，验证 per-peer key、`fetch`、handler 与上游转发；`TestSDKNodeDirect` 在 `wrtc` 可用时验证 Node 经 polyfill 建立 WebRTC 直连）。
 - 面向使用者的完整 API/配置说明见 [`sdk/js/README.md`](../sdk/js/README.md)。

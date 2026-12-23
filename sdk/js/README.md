@@ -16,7 +16,7 @@ GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 ```
 
-`sdk/js/` 下需要同时有 `index.js`、`welocal.wasm`、`wasm_exec.js`；产物不提交。
+`sdk/js/` 下需要同时有 `index.js`、`wrtc-polyfill.js`、`welocal.wasm`、`wasm_exec.js`；产物不提交。
 
 ## 加载
 
@@ -37,7 +37,7 @@ const node = await create({ /* ... */ });
 - 浏览器直接 `import`：需正确 MIME（`.wasm` 为 `application/wasm`，`.js` 为 JavaScript）；不支持 `compileStreaming` 或 MIME 不对时自动回退到 `arrayBuffer`。
 - Node.js 22+（已在 Node 24 验证）直接 `import` 即可，`index.js` 会自动补齐 `fs`/`path` 等 wasm 运行时所需全局；无需手动 `eval(wasm_exec.js)` 或实例化 wasm。
 
-Node 没有 `RTCPeerConnection`。profile 的 `direct.policy` 未显式指定时，JS SDK 在 Node 中默认使用 `relay_only`，在浏览器中默认使用 `auto`。
+浏览器自带 `RTCPeerConnection`。Node 默认没有，`create()` 在实例化 wasm 前会尝试加载可选依赖 `wrtc` 并注入 `window` / `RTCPeerConnection` 等全局（`wrtc-polyfill.js`）：安装 `wrtc`（`npm i wrtc`，或随包的可选依赖自动安装）后 Node 也走 WebRTC 直连，profile 的 `direct.policy` 默认 `auto`；未安装或加载失败时退回 `relay_only` 并输出一次 `console.warn`。
 
 ## 统一节点：`create(config)`
 
@@ -132,7 +132,7 @@ await node.close();
 
 | 字段 | 说明 |
 | --- | --- |
-| `policy` | `"auto"`（浏览器默认） / `"direct_only"` / `"relay_only"` |
+| `policy` | `"auto"`（有 WebRTC 时默认） / `"direct_only"` / `"relay_only"`（无 WebRTC 的 Node 默认） |
 | `timeout` | 单次直连尝试超时（毫秒） |
 | `retryMin` / `retryMax` | `auto` 后台重试退避（毫秒） |
 | `includeLoopback` | 是否加入 loopback ICE candidate（本地测试用） |
@@ -223,7 +223,7 @@ const node = await create({
 - `node.fetch()` 响应体当前是缓冲后构造的 `Response`，不支持流式读取（SSE / 边下边用）。
 - 浏览器中不能直接访问裸 `http://<service>.<friend>.we.localhost`（也无法监听本地端口）；请在页面/Worker 代码里调用 `node.fetch()`。
 - 浏览器内 JS 上游 URL 受 CORS 约束；需要无 CORS 转发时用 JS handler 自行 `fetch`，或在 Node 中使用上游 URL。
-- 浏览器里 `device` 不能接收真实端口监听，但可以通过 salt-linker link WS 暴露服务；Node 同样走 WS 中继（无 `RTCPeerConnection`）。
+- 浏览器里 `device` 不能接收真实端口监听，但可以通过 salt-linker link WS 暴露服务；Node 默认没有 `RTCPeerConnection`，安装可选依赖 `wrtc` 后同样可走 WebRTC 直连，否则走 WS 中继。
 - wasm 环境不支持 `ssh://` link URL（需要原始 TCP + SSH 客户端）：配置中会忽略这些地址并输出 `console.warn`。
 
 ## 验证
