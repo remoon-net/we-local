@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1] - 2026-12-23
+
+- 修复: `direct_only` 策略下禁止业务流经中继传输，应用流（`OpenStream` / `AcceptStream`）在直连建立前阻塞；隧道控制流与 keepalive 仍走中继以完成直连信令
+
 ## [0.3.0] - 2026-12-22
 
 - 变更: SDK 传输配置改为命名 profiles（不兼容变更）
