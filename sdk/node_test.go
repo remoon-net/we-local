@@ -448,7 +448,7 @@ func TestNodePairingModeInboundHandshake(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		node.handleCarrier(ctx, p.B)
+		node.HandleCarrier(ctx, p.B)
 		close(done)
 	}()
 
@@ -528,7 +528,7 @@ func TestNodeReusesInboundSessionForOutboundRequests(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		node.handleCarrier(ctx, p.B)
+		node.HandleCarrier(ctx, p.B)
 		close(done)
 	}()
 
@@ -655,7 +655,7 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 			defer cancel()
 			done := make(chan struct{})
 			go func() {
-				node.handleCarrier(ctx, p.B)
+				node.HandleCarrier(ctx, p.B)
 				close(done)
 			}()
 

@@ -595,7 +595,7 @@ func (n *Node) deviceConfig() (relay.DeviceConfig, error) {
 	cfg := relay.DeviceConfig{
 		BackoffMin: n.device.BackoffMin,
 		BackoffMax: n.device.BackoffMax,
-		Handler:    n.handleCarrier,
+		Handler:    n.HandleCarrier,
 	}
 	for linkURL := range n.links {
 		cfg.LinkURLs = append(cfg.LinkURLs, linkURL)
@@ -769,7 +769,10 @@ func deviceOptionsFrom(dev DeviceConfig) DeviceOptions {
 	}
 }
 
-func (n *Node) handleCarrier(hctx context.Context, c carrier.Carrier) {
+// HandleCarrier accepts an inbound friend carrier, performs the Noise
+// handshake against configured peers and serves the gateway on the session.
+// It blocks until the session ends.
+func (n *Node) HandleCarrier(hctx context.Context, c carrier.Carrier) {
 	n.mu.Lock()
 	opts := n.device
 	n.mu.Unlock()

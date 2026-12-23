@@ -381,7 +381,7 @@ func serveDeviceOnce(ctx context.Context, linkURL string, handler func(context.C
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(whipHandlerPath, func(w http.ResponseWriter, r *http.Request) {
-		serveWhip(ctx, w, r, handler)
+		ServeWhip(ctx, w, r, handler)
 	})
 	if onConnected != nil {
 		onConnected()
@@ -432,7 +432,9 @@ func serveDeviceHTTP(ctx context.Context, ln net.Listener, handler http.Handler,
 	return nil
 }
 
-func serveWhip(ctx context.Context, w http.ResponseWriter, r *http.Request, handler func(context.Context, carrier.Carrier)) {
+// ServeWhip upgrades r to a friend whip WebSocket and runs handler with the
+// resulting carrier for the duration of the session.
+func ServeWhip(ctx context.Context, w http.ResponseWriter, r *http.Request, handler func(context.Context, carrier.Carrier)) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"*"},
 		Subprotocols:   []string{WhipSubprotocol},

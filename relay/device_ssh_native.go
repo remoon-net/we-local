@@ -72,7 +72,7 @@ func serveSSHDeviceOnce(ctx context.Context, u *url.URL, handler func(context.Co
 	defer ln.Close()
 
 	whip := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveWhip(ctx, w, r, handler)
+		ServeWhip(ctx, w, r, handler)
 	})
 	if onConnected != nil {
 		onConnected()
