@@ -55,11 +55,13 @@ type Session struct {
 	streamsMu sync.Mutex
 	streams   map[net.Conn]struct{}
 
-	carrierMu     sync.Mutex
-	direct        carrier.Carrier
-	preferDirect  bool
-	relayClosed   bool
-	requireDirect bool
+	carrierMu       sync.Mutex
+	direct          carrier.Carrier
+	preferDirect    bool
+	relayClosed     bool
+	requireDirect   bool
+	directReady     chan struct{}
+	directOnceReady sync.Once
 
 	directFirst chan struct{}
 	directOnce  sync.Once
@@ -121,6 +123,7 @@ func newSession(initiator bool, res handshakeResult, relay carrier.Carrier, sess
 		pskSignal:     make(chan struct{}, 1),
 		streams:       make(map[net.Conn]struct{}),
 		directFirst:   make(chan struct{}),
+		directReady:   make(chan struct{}),
 		idleTimeout:   cfg.IdleTimeout,
 		activityCh:    make(chan struct{}, 1),
 		done:          make(chan struct{}),
@@ -180,8 +183,32 @@ func (s *Session) errOr(fallback error) error {
 	return fallback
 }
 
+// waitApplicationStream blocks application streams until a direct carrier is
+// active when RequireDirect was called. Tunnel-internal traffic (yamux control
+// stream and keepalives) is not gated.
+func (s *Session) waitApplicationStream(ctx context.Context) error {
+	s.carrierMu.Lock()
+	require := s.requireDirect
+	ready := s.direct != nil && s.preferDirect
+	s.carrierMu.Unlock()
+	if !require || ready {
+		return nil
+	}
+	select {
+	case <-s.directReady:
+		return nil
+	case <-s.done:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // OpenStream opens a yamux data stream.
 func (s *Session) OpenStream(ctx context.Context) (net.Conn, error) {
+	if err := s.waitApplicationStream(ctx); err != nil {
+		return nil, err
+	}
 	select {
 	case <-s.done:
 		return nil, io.ErrClosedPipe
@@ -202,6 +229,9 @@ func (s *Session) OpenStream(ctx context.Context) (net.Conn, error) {
 
 // AcceptStream accepts a yamux data stream.
 func (s *Session) AcceptStream(ctx context.Context) (net.Conn, error) {
+	if err := s.waitApplicationStream(ctx); err != nil {
+		return nil, err
+	}
 	select {
 	case <-s.done:
 		return nil, io.ErrClosedPipe
@@ -337,6 +367,7 @@ func (s *Session) UseDirect(c carrier.Carrier) error {
 	s.direct = c
 	s.preferDirect = true
 	s.carrierMu.Unlock()
+	s.directOnceReady.Do(func() { close(s.directReady) })
 
 	if old != nil && old != c {
 		_ = old.Close()
@@ -390,12 +421,6 @@ func (s *Session) RequireDirect() {
 	s.carrierMu.Lock()
 	s.requireDirect = true
 	s.carrierMu.Unlock()
-}
-
-func (s *Session) blocksRelayData() bool {
-	s.carrierMu.Lock()
-	defer s.carrierMu.Unlock()
-	return s.requireDirect && !(s.direct != nil && s.preferDirect)
 }
 
 // CloseRelay closes the relay carrier after a direct switch. It is idempotent.
@@ -523,7 +548,6 @@ func (s *Session) writePacket(pkt []byte) {
 	direct := s.direct
 	useDirect := direct != nil && s.preferDirect
 	relayClosed := s.relayClosed
-	requireDirect := s.requireDirect
 	s.carrierMu.Unlock()
 
 	if useDirect {
@@ -541,11 +565,6 @@ func (s *Session) writePacket(pkt []byte) {
 
 	if relayClosed {
 		s.closeWithErr(io.ErrClosedPipe)
-		return
-	}
-	if requireDirect {
-		// Hold application data until the direct carrier is active; KCP
-		// retransmits dropped packets once direct is up.
 		return
 	}
 
@@ -624,9 +643,6 @@ func (s *Session) relayReadLoop() {
 				return
 			}
 			s.enqueueControl(msg)
-			continue
-		}
-		if s.blocksRelayData() {
 			continue
 		}
 		s.input(plain)

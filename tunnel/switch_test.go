@@ -158,30 +158,18 @@ func TestSessionUseDirectUnavailable(t *testing.T) {
 	}
 }
 
-func TestSessionRequireDirectBlocksRelayData(t *testing.T) {
+func TestSessionRequireDirectGatesApplicationStreams(t *testing.T) {
 	dialSess, acceptSess := newSessionPair(t)
-	dialStream, acceptStream := openStreamPair(t, dialSess, acceptSess)
 	dialSess.RequireDirect()
+	acceptSess.RequireDirect()
 
-	if _, err := acceptStream.Write([]byte("from-accept")); err != nil {
-		t.Fatalf("accept write: %v", err)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer waitCancel()
+	if _, err := dialSess.OpenStream(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenStream err = %v, want context.DeadlineExceeded", err)
 	}
-	if err := dialStream.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
-		t.Fatalf("set dial deadline: %v", err)
-	}
-	buf := make([]byte, 64)
-	if n, err := dialStream.Read(buf); err == nil {
-		t.Fatalf("dial read %d bytes over relay while direct required", n)
-	}
-
-	if _, err := dialStream.Write([]byte("from-dial")); err != nil {
-		t.Fatalf("dial write: %v", err)
-	}
-	if err := acceptStream.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
-		t.Fatalf("set accept deadline: %v", err)
-	}
-	if n, err := acceptStream.Read(buf); err == nil {
-		t.Fatalf("accept read %d bytes over relay while direct required", n)
+	if _, err := acceptSess.AcceptStream(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("AcceptStream err = %v, want context.DeadlineExceeded", err)
 	}
 
 	direct := carrier.NewMemoryPair(64)
@@ -191,28 +179,20 @@ func TestSessionRequireDirectBlocksRelayData(t *testing.T) {
 	if err := acceptSess.UseDirect(direct.A); err != nil {
 		t.Fatalf("accept UseDirect: %v", err)
 	}
-	_ = dialStream.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_ = acceptStream.SetReadDeadline(time.Now().Add(3 * time.Second))
 
+	dialStream, acceptStream := openStreamPair(t, dialSess, acceptSess)
+	deadline := time.Now().Add(3 * time.Second)
+	_ = dialStream.SetDeadline(deadline)
+	_ = acceptStream.SetDeadline(deadline)
 	marker := []byte("after-direct")
 	if _, err := dialStream.Write(marker); err != nil {
 		t.Fatalf("dial write after direct: %v", err)
 	}
-	var got []byte
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		n, err := acceptStream.Read(buf)
-		if n > 0 {
-			got = append(got, buf[:n]...)
-		}
-		if bytes.Contains(got, marker) {
-			break
-		}
-		if err != nil {
-			break
-		}
+	got := make([]byte, len(marker))
+	if _, err := io.ReadFull(acceptStream, got); err != nil {
+		t.Fatalf("accept read after direct: %v", err)
 	}
-	if !bytes.Contains(got, marker) {
-		t.Fatalf("after-direct data = %q, want marker %q", got, marker)
+	if !bytes.Equal(got, marker) {
+		t.Fatalf("after-direct data = %q, want %q", got, marker)
 	}
 }

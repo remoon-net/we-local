@@ -323,21 +323,8 @@ func TestSessionCloseDirectFallsBackToRelay(t *testing.T) {
 	}
 }
 
-func TestRunDirectOnlyBlocksRelayData(t *testing.T) {
-	dialSess, acceptSess := newPolicySessionPair(t)
-	streamCtx, streamCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer streamCancel()
-	dialStream, err := dialSess.OpenStream(streamCtx)
-	if err != nil {
-		t.Fatalf("open stream: %v", err)
-	}
-	defer dialStream.Close()
-	acceptStream, err := acceptSess.AcceptStream(streamCtx)
-	if err != nil {
-		t.Fatalf("accept stream: %v", err)
-	}
-	defer acceptStream.Close()
-
+func TestRunDirectOnlyBlocksApplicationStreamsUntilDirect(t *testing.T) {
+	dialSess, _ := newPolicySessionPair(t)
 	entered := make(chan struct{})
 	overrideConnectAttempt(t, func(ctx context.Context, _ *tunnel.Session, _ bool, _ DirectConfig) error {
 		close(entered)
@@ -360,12 +347,10 @@ func TestRunDirectOnlyBlocksRelayData(t *testing.T) {
 		t.Fatal("direct attempt did not start")
 	}
 
-	if _, err := acceptStream.Write([]byte("blocked")); err != nil {
-		t.Fatalf("accept write: %v", err)
-	}
-	_ = dialStream.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	if n, err := dialStream.Read(make([]byte, 16)); err == nil {
-		t.Fatalf("dial read %d bytes over relay under direct_only", n)
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer streamCancel()
+	if _, err := dialSess.OpenStream(streamCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenStream err = %v, want context.DeadlineExceeded", err)
 	}
 }
 
@@ -425,17 +410,10 @@ func TestManagerDirectOnlyBlocksRelayBeforeDirectReady(t *testing.T) {
 		t.Fatal("OnSession was not called")
 	}
 
-	stream, err := sess.OpenStream(context.Background())
-	if err != nil {
-		t.Fatalf("OpenStream: %v", err)
-	}
-	defer stream.Close()
-	if _, err := stream.Write([]byte("blocked-before-direct")); err != nil {
-		t.Fatalf("stream write: %v", err)
-	}
-	_ = stream.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if n, err := stream.Read(make([]byte, 32)); err == nil {
-		t.Fatalf("read %d bytes over relay before direct was ready", n)
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer streamCancel()
+	if _, err := sess.OpenStream(streamCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenStream err = %v, want context.DeadlineExceeded", err)
 	}
 	if attempts.Load() == 0 {
 		t.Fatal("direct attempt never started")
