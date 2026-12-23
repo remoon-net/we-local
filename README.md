@@ -84,7 +84,7 @@ console.log(res.status, await res.text());
 await node.close();
 ```
 
-完整配置项（`peers` / `device` / `direct` / `domain`）、配对与 PSK 说明、限制见 [sdk/js/README.md](sdk/js/README.md)。
+完整配置项（`profiles` / `defaultProfile` / `peers` / `device` / `domain`）、配对与 PSK 说明、限制见 [sdk/js/README.md](sdk/js/README.md)。
 
 ## 快速开始（Go SDK）
 
