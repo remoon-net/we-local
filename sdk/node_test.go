@@ -36,7 +36,7 @@ func (c *testConfig) Profiles() map[string]Profile {
 	defer c.mu.Unlock()
 	if c.profiles == nil {
 		return map[string]Profile{
-			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
+			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}},
 		}
 	}
 	out := make(map[string]Profile, len(c.profiles))
@@ -628,7 +628,6 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 							RetryMin:        20 * time.Millisecond,
 							RetryMax:        100 * time.Millisecond,
 						},
-						TransportMode: tunnel.TransportRelay | tunnel.TransportDirect,
 					},
 				},
 			}
@@ -702,14 +701,30 @@ func TestNodeInboundSessionHonorsPeerDirectPolicy(t *testing.T) {
 	}
 }
 
+func TestProfileTransportMode(t *testing.T) {
+	for _, tc := range []struct {
+		policy relay.Policy
+		want   uint8
+	}{
+		{policy: relay.PolicyRelayOnly, want: tunnel.TransportRelay},
+		{policy: relay.PolicyDirectOnly, want: tunnel.TransportDirect},
+		{policy: relay.PolicyAuto, want: tunnel.TransportRelay | tunnel.TransportDirect},
+		{policy: "", want: tunnel.TransportRelay | tunnel.TransportDirect},
+	} {
+		profile := Profile{Direct: relay.DirectConfig{Policy: tc.policy}}
+		if got := profile.transportMode(); got != tc.want {
+			t.Errorf("policy %q transportMode = %d, want %d", tc.policy, got, tc.want)
+		}
+	}
+}
+
 func TestNodeSetProfilesUpdatesPeer(t *testing.T) {
 	relayProfile := Profile{
-		Direct:        relay.DirectConfig{Policy: relay.PolicyRelayOnly},
-		TransportMode: tunnel.TransportRelay,
+		Direct: relay.DirectConfig{Policy: relay.PolicyRelayOnly},
 	}
 	cfg := &testConfig{
 		profiles: map[string]Profile{
-			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
+			"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}},
 			"relay":   relayProfile,
 		},
 		defaultProfile: "default",
@@ -731,8 +746,8 @@ func TestNodeSetProfilesUpdatesPeer(t *testing.T) {
 	}
 
 	updated := map[string]Profile{
-		"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}, TransportMode: DefaultTransportMode},
-		"relay":   {Direct: relay.DirectConfig{Policy: relay.PolicyDirectOnly}, TransportMode: DefaultTransportMode},
+		"default": {Direct: relay.DirectConfig{Policy: relay.PolicyAuto}},
+		"relay":   {Direct: relay.DirectConfig{Policy: relay.PolicyDirectOnly}},
 	}
 	if err := node.SetProfiles(updated, "default"); err != nil {
 		t.Fatalf("SetProfiles: %v", err)
@@ -741,7 +756,7 @@ func TestNodeSetProfilesUpdatesPeer(t *testing.T) {
 	if !ok {
 		t.Fatal("peer disappeared after SetProfiles")
 	}
-	if stored.Direct.Policy != relay.PolicyDirectOnly || stored.transportMode != DefaultTransportMode {
+	if stored.Direct.Policy != relay.PolicyDirectOnly || stored.transportMode != tunnel.TransportDirect {
 		t.Fatalf("peer after SetProfiles = policy %q mode %d", stored.Direct.Policy, stored.transportMode)
 	}
 }

@@ -178,7 +178,7 @@ try {
     const cfg = window.__welocalConfig;
     phase("wasm-loading");
     const node = await create({
-      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+      profiles: { relayOnly: { direct: { policy: "relay_only" } } },
     defaultProfile: "relayOnly",
       peers: { alice: cfg.peerAlice },
     });
@@ -196,7 +196,7 @@ try {
     phase("net-closed");
 
     const host = await create({
-      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+      profiles: { relayOnly: { direct: { policy: "relay_only" } } },
     defaultProfile: "relayOnly",
       device: {
         ...cfg.device,
@@ -211,7 +211,7 @@ try {
     });
     phase("listen-started");
     const visitor = await create({
-      profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+      profiles: { relayOnly: { direct: { policy: "relay_only" } } },
     defaultProfile: "relayOnly",
       peers: { bob: cfg.visitorPeer },
     });

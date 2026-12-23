@@ -44,8 +44,8 @@ const node = await create({ /* ... */ });
 ```js
 const node = await create({
   profiles: {
-    default: { direct: { policy: "auto" }, transportMode: "relay+direct" },
-    relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" },
+    default: { direct: { policy: "auto" } },
+    relayOnly: { direct: { policy: "relay_only" } },
   },
   defaultProfile: "default",
 
@@ -100,7 +100,7 @@ await node.close();
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `domain` | `string` | `we.localhost` | 逻辑主机后缀（如 `local.test`） |
-| `profiles` | `Record<string, ProfileConfig>` | — | 必填，命名传输策略（直连配置 + `transportMode`） |
+| `profiles` | `Record<string, ProfileConfig>` | — | 必填，命名传输策略（`direct` 直连配置） |
 | `defaultProfile` | `string` | `"default"`（若存在）/ 唯一 profile | 未指定 `profile` 的 peer 使用的 profile |
 | `peers` | `Record<string, PeerConfig>` | — | 必填，每个 peer 关系一份配置 |
 | `device` | `DeviceConfig` | — | 可选，节点级入站监听与服务配置 |
@@ -110,7 +110,8 @@ await node.close();
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `direct` | `DirectConfig` | 浏览器 `auto` / Node `relay_only` | 该 profile 的直连配置，出站与入站都使用它 |
-| `transportMode` | `string \| number` | `relay+direct` | 该 profile 的传输能力：`"relay"` / `"direct"` / `"relay+direct"`（也接受 `both`、`auto` 或位掩码） |
+
+握手宣告的传输能力由 `direct.policy` 推导，不需要单独配置：`relay_only` → `relay`、`direct_only` → `direct`、`auto`（或缺省）→ `relay+direct`。
 
 ### `PeerConfig`
 
@@ -160,7 +161,7 @@ await node.close();
 ```js
 const node = await create({
   profiles: {
-    default: { direct: { policy: "auto" }, transportMode: "relay+direct" },
+    default: { direct: { policy: "auto" } },
   },
   peers: {
     bob: {

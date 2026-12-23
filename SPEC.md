@@ -36,7 +36,7 @@
   - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 yamux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
-  - 统一入口 `WeLocal.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`profiles` 定义命名传输策略（`Direct` + `TransportMode`），`peers[name].profile` 引用（缺省 `defaultProfile`）；`device` 提供节点级 `linkURLs`/`services` 入站
+  - 统一入口 `WeLocal.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`profiles` 定义命名传输策略（`Direct`；握手宣告的 `TransportMode` 由 `Direct.Policy` 推导），`peers[name].profile` 引用（缺省 `defaultProfile`）；`device` 提供节点级 `linkURLs`/`services` 入站
   - `node.fetch(url, init?)` 返回标准 `Response`（浏览器与 Node）；`node.close()` 返回 Promise
   - `services` 支持 JS handler `(Request) => Response | Promise<Response>` 与上游 URL；入站按每个 peer 的 `KeyTag(identity.public)` 建 `Resolve` 映射，再按 `peerPublic` 匹配校验
   - 浏览器端继续复用 `relay.Manager` / `relay.RunDirect` / pion js/wasm；Node 端走 WS 中继（无 `RTCPeerConnection`，默认不尝试直连）
@@ -95,7 +95,7 @@
 - HTTP 服务访问（阶段 4）：
   - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = we.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
-  - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct` 与 `transportMode`；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
+  - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct`（`policy`/`timeout`/`retryMin`/`retryMax`/`includeLoopback`/`stun`）；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
 
 ## 7. 未决问题

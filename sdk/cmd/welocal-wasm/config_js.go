@@ -112,14 +112,10 @@ func parseProfiles(v js.Value) (map[string]sdk.Profile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("welocal: profile %q: %w", name, err)
 		}
-		transportMode, err := parseTransportMode(pv.Get("transportMode"))
-		if err != nil {
-			return nil, fmt.Errorf("welocal: profile %q: %w", name, err)
-		}
 		if direct.Policy != relay.PolicyRelayOnly && !hasWebRTC() {
 			return nil, fmt.Errorf(`welocal: profile %q requires WebRTC direct transport, but RTCPeerConnection is unavailable (install wrtc in Node or set direct.policy to "relay_only")`, name)
 		}
-		profiles[name] = sdk.Profile{Direct: direct, TransportMode: transportMode}
+		profiles[name] = sdk.Profile{Direct: direct}
 	}
 	return profiles, nil
 }
@@ -253,30 +249,6 @@ func parseDirectConfig(v js.Value) (relay.DirectConfig, error) {
 		}
 	}
 	return cfg, nil
-}
-
-func parseTransportMode(v js.Value) (uint8, error) {
-	if v.IsUndefined() || v.IsNull() {
-		return tunnel.TransportRelay | tunnel.TransportDirect, nil
-	}
-	switch v.Type() {
-	case js.TypeNumber:
-		mode := uint8(v.Int())
-		if mode == 0 {
-			return 0, errors.New("welocal: transportMode must be non-zero")
-		}
-		return mode, nil
-	case js.TypeString:
-		switch v.String() {
-		case "relay":
-			return tunnel.TransportRelay, nil
-		case "direct":
-			return tunnel.TransportDirect, nil
-		case "relay+direct", "both", "auto":
-			return tunnel.TransportRelay | tunnel.TransportDirect, nil
-		}
-	}
-	return 0, fmt.Errorf("welocal: invalid transportMode %v", v)
 }
 
 func parseBackoff(obj js.Value, field string, def time.Duration) (time.Duration, error) {

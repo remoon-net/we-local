@@ -225,7 +225,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 - 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
 - 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__welocalInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - Go 端按文件拆分：`config_js.go`（配置解析并实现 `sdk.Config`）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
-- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Profiles`/`DefaultProfile`/`Peers`/`Device`）、`Profile`/`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`Do`/`Fetch`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`、`SetServices` / `AddService` / `RemoveService`；没有周期 reconcile 或轮询。peer 通过 `Profile` 引用命名 `Profile`（`Direct` + `TransportMode`），出站 Manager 与入站 `RunDirect` 都按该 peer 生效的 profile 执行。允许空配置启动；入站 services 通过 `gateway.Node.SetServicesFunc` 每请求读取当前表，出站 friends 通过 `gateway.Node.SetFriendsFunc` 每请求读取当前 Manager 表。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
+- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Profiles`/`DefaultProfile`/`Peers`/`Device`）、`Profile`/`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`Do`/`Fetch`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`、`SetServices` / `AddService` / `RemoveService`；没有周期 reconcile 或轮询。peer 通过 `Profile` 引用命名 `Profile`（`Direct`，握手宣告的 `TransportMode` 由 `Direct.Policy` 推导：`relay_only` → relay、`direct_only` → direct、`auto` → relay+direct），出站 Manager 与入站 `RunDirect` 都按该 peer 生效的 profile 执行。允许空配置启动；入站 services 通过 `gateway.Node.SetServicesFunc` 每请求读取当前表，出站 friends 通过 `gateway.Node.SetFriendsFunc` 每请求读取当前 Manager 表。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。
 - 统一入口 `create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 
@@ -233,7 +233,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 const node = await create({
   profiles: {
     default: { direct: { policy: "auto" } },           // 无 WebRTC（如 Node 未装 wrtc）时 create 报错，需显式 relay_only
-    relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" },
+    relayOnly: { direct: { policy: "relay_only" } },
   },
   defaultProfile: "default",
   peers: {
@@ -264,7 +264,7 @@ await node.close();
 
 - `node.fetch(url, init)` 返回标准 `Response`（当前 body 缓冲为 Uint8Array）；`init` 支持 `method` / `headers` / `body`（string、Uint8Array、ArrayBuffer）。
 - `peers` 必填；`identity`（我方 per-peer key）与 `peerPublic`（对方 per-peer key）每个 peer 独立；可选 `ip`（默认 `127.0.0.2`，校验合法 IP）用于该 peer 入站会话的 HTTP `RemoteAddr`（`ip:0`）；有 `whipURLs` 的 peer 创建 `relay.Manager`（出站）。
-- 入站：`device` 存在时所有 peers 构成 allowlist；按 `KeyTag(peer.identity.public)` 分组建立 `AcceptConfig.Resolve` 映射（支持多个不同身份），`Verify` 按 `peerPublic` 匹配并校验 `psk`/`pairingCode`；同组 peer 使用各自 profile 的 `transportMode`，共享 identity 时必须一致。
+- 入站：`device` 存在时所有 peers 构成 allowlist；按 `KeyTag(peer.identity.public)` 分组建立 `AcceptConfig.Resolve` 映射（支持多个不同身份），`Verify` 按 `peerPublic` 匹配并校验 `psk`/`pairingCode`；同组 peer 使用各自 profile 推导出的 `transportMode`（`policy` 为 `relay_only` 时只宣告 relay、`direct_only` 时只宣告 direct，其余宣告 relay+direct），共享 identity 时必须一致。
 - `device` 内部组合 `relay.ServeDevice` + `tunnel.Accept` + `gateway.Node.ServeSession` + `relay.RunDirect`；JS handler 经 syscall/js 桥接成 `http.Handler`（Request/Response → handlerResult），上游字符串走 JS `fetch` 转发（Node 可访问本机端口；浏览器受 CORS 约束）。
 - `node.close()` 返回 Promise，取消所有 Manager、关闭会话/设备连接与 transport。
 - 浏览器端复用 `relay.Manager` / `relay.RunDirect`（pion js/wasm）；Node 默认无 `RTCPeerConnection`，`sdk/js/index.js` 在实例化 wasm 前尝试加载可选依赖 `wrtc`（`wrtc-polyfill.js` 注入 `window` / `RTCPeerConnection` 等全局），安装后 Node 同样走 pion js/wasm 直连；未安装时不做隐式回退，`config_js.go` 对需要直连的 profile（`direct.policy` 非 `relay_only`）直接报错，只有显式 `relay_only` 可走中继。

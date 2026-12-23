@@ -14,13 +14,25 @@ import (
 // DefaultPeerIP is used when PeerConfig.IP is empty.
 const DefaultPeerIP = "127.0.0.2"
 
-// DefaultTransportMode is used when a Profile leaves TransportMode zero.
+// DefaultTransportMode is advertised by profiles that allow both relay and
+// direct transport.
 const DefaultTransportMode = tunnel.TransportRelay | tunnel.TransportDirect
 
-// Profile is a named transport policy shared by peers.
+// Profile is a named transport policy shared by peers. The transport
+// capabilities advertised in the handshake are derived from Direct.Policy.
 type Profile struct {
-	Direct        relay.DirectConfig
-	TransportMode uint8
+	Direct relay.DirectConfig
+}
+
+func (p Profile) transportMode() uint8 {
+	switch p.Direct.Policy {
+	case relay.PolicyRelayOnly:
+		return tunnel.TransportRelay
+	case relay.PolicyDirectOnly:
+		return tunnel.TransportDirect
+	default:
+		return DefaultTransportMode
+	}
 }
 
 // PeerConfig configures one friend relationship. Profile names the transport
@@ -56,9 +68,6 @@ func normalizePeerConfig(peer PeerConfig) (PeerConfig, error) {
 func normalizeProfiles(profiles map[string]Profile) map[string]Profile {
 	out := make(map[string]Profile, len(profiles))
 	for name, profile := range profiles {
-		if profile.TransportMode == 0 {
-			profile.TransportMode = DefaultTransportMode
-		}
 		if profile.Direct.Policy == "" {
 			profile.Direct.Policy = relay.PolicyAuto
 		}
@@ -80,7 +89,7 @@ func resolvePeerProfile(peer PeerConfig, profiles map[string]Profile, defaultPro
 		return PeerConfig{}, fmt.Errorf("welocal: peer %q profile %q not found", peer.Name, name)
 	}
 	peer.ManagerConfig.Direct = profile.Direct
-	peer.transportMode = profile.TransportMode
+	peer.transportMode = profile.transportMode()
 	return peer, nil
 }
 

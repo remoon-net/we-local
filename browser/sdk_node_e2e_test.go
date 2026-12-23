@@ -145,7 +145,7 @@ const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
 const out = { ok: false };
 try {
   const node = await create({
-    profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    profiles: { relayOnly: { direct: { policy: "relay_only" } } },
     defaultProfile: "relayOnly",
     device: {
       ...cfg.device,
@@ -172,7 +172,7 @@ try {
   out.fetchText = await res.text();
 
   const visitor = await create({
-    profiles: { relayOnly: { direct: { policy: "relay_only" }, transportMode: "relay" } },
+    profiles: { relayOnly: { direct: { policy: "relay_only" } } },
     defaultProfile: "relayOnly",
     peers: { bob: cfg.visitorPeer },
   });
