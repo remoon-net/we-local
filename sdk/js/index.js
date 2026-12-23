@@ -40,7 +40,7 @@ async function installNodeWebRTCPolyfill() {
   const { installNodeWebRTCPolyfill: install } = await import(/* @vite-ignore */ polyfillUrl.href);
   if (!install()) {
     console.warn(
-      "we-local: optional dependency wrtc is not available; WebRTC direct transport is disabled in Node (install wrtc to enable it)",
+      "we-local: optional dependency wrtc is not installed; profiles requiring WebRTC direct transport will be rejected in Node (install wrtc or use a relay_only profile)",
     );
   }
 }

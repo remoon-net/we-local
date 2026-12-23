@@ -434,3 +434,66 @@ process.exit(out.ok ? 0 : 1);
 	}
 	cancel()
 }
+
+func nodeEnvWithoutWrtc() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "NODE_PATH=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+func TestSDKNodeRejectsDirectWithoutWrtc(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skipf("node not available: %v", err)
+	}
+	dir := buildSDKWasm(t)
+
+	script := `import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const dir = process.argv[2];
+const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
+async function check(profile) {
+  try {
+    await create({ profiles: { default: profile }, peers: {} });
+    return "";
+  } catch (err) {
+    return String((err && err.message) || err);
+  }
+}
+const out = { ok: false };
+out.autoError = await check({});
+out.directError = await check({ direct: { policy: "direct_only" } });
+out.relayError = await check({ direct: { policy: "relay_only" } });
+out.ok =
+  out.autoError.includes("requires WebRTC direct transport") &&
+  out.directError.includes("requires WebRTC direct transport") &&
+  !out.relayError.includes("requires WebRTC direct transport") &&
+  out.relayError.includes("peers object is empty");
+console.log("__RESULT__" + JSON.stringify(out));
+process.exit(out.ok ? 0 : 1);
+`
+	scriptPath := filepath.Join(dir, "run-no-wrtc.mjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write node script: %v", err)
+	}
+
+	runCtx, runCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer runCancel()
+	cmd := exec.CommandContext(runCtx, "node", scriptPath, dir)
+	cmd.Dir = dir
+	cmd.Env = nodeEnvWithoutWrtc()
+	out, runErr := cmd.CombinedOutput()
+	if runCtx.Err() != nil {
+		t.Fatalf("node no-wrtc test timed out: %v\n%s", runCtx.Err(), out)
+	}
+	if runErr != nil {
+		t.Fatalf("node no-wrtc test failed: %v\n%s", runErr, out)
+	}
+	if !strings.Contains(string(out), `"ok":true`) {
+		t.Fatalf("expected create rejection without wrtc:\n%s", out)
+	}
+}

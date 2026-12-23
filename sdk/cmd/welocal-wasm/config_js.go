@@ -116,6 +116,9 @@ func parseProfiles(v js.Value) (map[string]sdk.Profile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("welocal: profile %q: %w", name, err)
 		}
+		if direct.Policy != relay.PolicyRelayOnly && !hasWebRTC() {
+			return nil, fmt.Errorf(`welocal: profile %q requires WebRTC direct transport, but RTCPeerConnection is unavailable (install wrtc in Node or set direct.policy to "relay_only")`, name)
+		}
 		profiles[name] = sdk.Profile{Direct: direct, TransportMode: transportMode}
 	}
 	return profiles, nil
@@ -248,9 +251,6 @@ func parseDirectConfig(v js.Value) (relay.DirectConfig, error) {
 			}
 			cfg.STUN = list
 		}
-	}
-	if cfg.Policy == "" && !hasWebRTC() {
-		cfg.Policy = relay.PolicyRelayOnly
 	}
 	return cfg, nil
 }
