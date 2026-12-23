@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-23
+
+- 变更: profile 移除 `transportMode`（不兼容变更）
+  - Go `sdk.Profile` 移除 `TransportMode` 字段；JS `profiles[name]` 移除 `transportMode`
+  - 握手宣告的 `transport_mode` 改由 `direct.policy` 推导：`relay_only` → relay、`direct_only` → direct、`auto` → relay+direct
+- 添加: 导出 `relay.ServeWhip` 与 `sdk.Node.HandleCarrier`，供上层复用 whip 握手与入站 carrier 处理
+- 修复: Node 端无 `RTCPeerConnection` 时不再隐式回退 `relay_only`；SDK 不自动 polyfill，需要直连的 profile 在 `create()` 直接报错，显式 `relay_only` 走 WS 中继
+
 ## [0.3.1] - 2026-12-23
 
 - 修复: `direct_only` 策略下禁止业务流经中继传输，应用流（`OpenStream` / `AcceptStream`）在直连建立前阻塞；隧道控制流与 keepalive 仍走中继以完成直连信令
