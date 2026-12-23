@@ -375,6 +375,12 @@ func TestSDKNodeDirect(t *testing.T) {
 import { pathToFileURL } from 'node:url';
 const dir = process.argv[2];
 const cfg = JSON.parse(process.argv[3]);
+import { createRequire } from 'node:module';
+if (!globalThis.window) globalThis.window = globalThis;
+const wrtc = createRequire(import.meta.url)('wrtc');
+for (const key of Object.keys(wrtc)) {
+  if (!(key in globalThis)) globalThis[key] = wrtc[key];
+}
 const { create } = await import(pathToFileURL(path.join(dir, 'index.js')).href);
 const out = { ok: false };
 try {
@@ -424,7 +430,7 @@ process.exit(out.ok ? 0 : 1);
 		t.Fatalf("node direct e2e failed: result=%v\n%s", result, out)
 	}
 	if result["webrtc"] != true {
-		t.Fatalf("node polyfill did not install RTCPeerConnection: %v", result)
+		t.Fatalf("node pre-polyfill did not install RTCPeerConnection: %v", result)
 	}
 	if result["status"] != float64(http.StatusOK) || result["text"] != "echo:/direct?i=24" {
 		t.Fatalf("node fetch result mismatch: %v", result)

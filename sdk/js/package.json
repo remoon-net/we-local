@@ -9,14 +9,10 @@
   },
   "files": [
     "index.js",
-    "wrtc-polyfill.js",
     "welocal.wasm",
     "wasm_exec.js",
     "README.md"
   ],
-  "optionalDependencies": {
-    "wrtc": "^0.4.7"
-  },
   "license": "MIT",
   "author": "shynome <shynome@gmail.com>",
   "keywords": [

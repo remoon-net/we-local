@@ -49,9 +49,6 @@ func buildSDKWasm(t *testing.T) (dir string) {
 	if err := copyFile(filepath.Join("..", "sdk", "js", "index.js"), filepath.Join(dir, "index.js")); err != nil {
 		t.Fatalf("copy sdk/js/index.js: %v", err)
 	}
-	if err := copyFile(filepath.Join("..", "sdk", "js", "wrtc-polyfill.js"), filepath.Join(dir, "wrtc-polyfill.js")); err != nil {
-		t.Fatalf("copy sdk/js/wrtc-polyfill.js: %v", err)
-	}
 	return dir
 }
 

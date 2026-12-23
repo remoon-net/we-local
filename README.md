@@ -47,7 +47,7 @@ yamux                             ← 多路复用
 
 在浏览器（wasm）或 Node.js 中访问好友的 HTTP 服务，或把自己的服务暴露给好友。
 
-Node 默认没有 `RTCPeerConnection`：需要 WebRTC 直连的 profile 需安装可选依赖 `wrtc`（`npm i wrtc`），否则 `create()` 报错；显式 `relay_only` 的 profile 走 WS 中继。
+Node 默认没有 `RTCPeerConnection`，SDK 不自动 polyfill：需要 WebRTC 直连的 profile 需由调用方提前注入 `RTCPeerConnection`（如用 `wrtc`），否则 `create()` 报错；显式 `relay_only` 的 profile 走 WS 中继。
 
 构建 wasm：
 

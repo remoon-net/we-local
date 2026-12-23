@@ -53,4 +53,4 @@
 - tunnel 控制消息接收必须非阻塞（当前用无界队列 + signal）：relay 读循环同时喂 KCP binary 帧与控制消息，若控制队列满而阻塞会卡住 yamux SYN/数据，表现为建链控制流超时。
 - 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）直接执行 `../salt-linker/salt-linker`（可用 `SALT_LINKER_BIN` 覆盖）；改 salt-linker 接入后跑 `go test ./relay/...`。
 - `auto` 直连成功但无上层流量时，`CloseRelay` 会等对端首个直连 KCP 包（最多 5s verify 窗口）；测试若要验证中继关闭，先通过流发一次数据。
-- Node 端 WebRTC 直连依赖可选包 `wrtc`：`sdk/js/index.js` 在实例化 wasm 前通过 `wrtc-polyfill.js` 注入 `window`/`RTCPeerConnection` 等全局；未安装时不做隐式回退，`config_js.go` 对非 `relay_only` 的 profile 直接报错（`TestSDKNodeRejectsDirectWithoutWrtc` 验证）；`TestSDKNodeDirect` 找不到 `wrtc`（`NODE_PATH` 或 `sdk/js/node_modules`）时会 skip。
+- Node 端 WebRTC 直连需调用方自行预注入 `window`/`RTCPeerConnection` 等全局（如 `wrtc`）；`sdk/js/index.js` 不自动 polyfill，无 WebRTC 时不做隐式回退，`config_js.go` 对非 `relay_only` 的 profile 直接报错（`TestSDKNodeRejectsDirectWithoutWrtc` 验证）；`TestSDKNodeDirect` 用脚本自行预 polyfill，找不到 `wrtc`（`NODE_PATH` 或 `sdk/js/node_modules`）时会 skip。
