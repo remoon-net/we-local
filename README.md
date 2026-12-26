@@ -6,6 +6,10 @@
 
 访问地址形如 `http://<service>.<friend>.we.localhost:8080/...`：`<friend>` 是好友名，`<service>` 是好友暴露的服务名。
 
+# todo
+
+添加对 hostc 的支持
+
 ## 特性
 
 - **加密**：Noise IK（X25519 + ChaChaPoly + BLAKE2s）；首次配对后交换 32 字节关系 PSK，后续使用 IKpsk2 认证；中继只能看到密文
@@ -34,14 +38,14 @@ yamux                             ← 多路复用
 
 ## 目录
 
-| 目录 | 说明 |
-| --- | --- |
-| `carrier/` | 传输载体抽象（帧级）与 内存 / WS / WebRTC DataChannel 实现 |
-| `tunnel/` | Noise 握手、record 加密、KCP、yamux、无缝切换 |
-| `relay/` | salt-linker 设备侧 / 好友侧接入、WebRTC 信令、直连策略与重连 |
+| 目录       | 说明                                                                  |
+| ---------- | --------------------------------------------------------------------- |
+| `carrier/` | 传输载体抽象（帧级）与 内存 / WS / WebRTC DataChannel 实现            |
+| `tunnel/`  | Noise 握手、record 加密、KCP、yamux、无缝切换                         |
+| `relay/`   | salt-linker 设备侧 / 好友侧接入、WebRTC 信令、直连策略与重连          |
 | `gateway/` | HTTP 服务访问核心（逻辑主机路由、`Node`、yamux stream 上的 HTTP/1.1） |
-| `sdk/` | 可复用 Go 节点包；`sdk/cmd/welocal-wasm` + `sdk/js/` 为 JS SDK |
-| `browser/` | wasm 端到端测试（Playwright / Node） |
+| `sdk/`     | 可复用 Go 节点包；`sdk/cmd/welocal-wasm` + `sdk/js/` 为 JS SDK        |
+| `browser/` | wasm 端到端测试（Playwright / Node）                                  |
 
 ## 快速开始（JS SDK）
 
@@ -59,7 +63,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" sdk/js/ # 旧版本在 misc/wasm/
 使用：
 
 ```js
-import { create } from "@remoon.net/we-local"; // 或从仓库直接引用 "./sdk/js/index.js"
+import { create } from "@remoon.net/we-local" // 或从仓库直接引用 "./sdk/js/index.js"
 
 const node = await create({
   profiles: { default: { direct: { policy: "auto" } } },
@@ -75,15 +79,15 @@ const node = await create({
   device: {
     linkURLs: ["wss://linker.example/api/salt/link/ep1/token"],
     services: {
-      api: async (req) => new Response("hi " + await req.text()),
+      api: async (req) => new Response("hi " + (await req.text())),
       web: "http://127.0.0.1:3000",
     },
   },
-});
+})
 
-const res = await node.fetch("http://api.alice.we.localhost:8080/hello");
-console.log(res.status, await res.text());
-await node.close();
+const res = await node.fetch("http://api.alice.we.localhost:8080/hello")
+console.log(res.status, await res.text())
+await node.close()
 ```
 
 完整配置项（`profiles` / `defaultProfile` / `peers` / `device` / `domain`）、配对与 PSK 说明、限制见 [sdk/js/README.md](sdk/js/README.md)。
@@ -94,14 +98,14 @@ Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，
 
 ## 开发
 
-| 用途 | 命令 |
-| --- | --- |
-| 跑单个包测试 | `go test ./<pkg>/...` |
-| 跑全部测试 | `go test ./...` |
-| 构建 | `go build ./...` |
-| wasm 编译检查 | `GOOS=js GOARCH=wasm go build ./...` |
-| Lint | `gofmt -l . && go vet ./...` |
-| 全量检查 | `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` |
+| 用途          | 命令                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------- |
+| 跑单个包测试  | `go test ./<pkg>/...`                                                                   |
+| 跑全部测试    | `go test ./...`                                                                         |
+| 构建          | `go build ./...`                                                                        |
+| wasm 编译检查 | `GOOS=js GOARCH=wasm go build ./...`                                                    |
+| Lint          | `gofmt -l . && go vet ./...`                                                            |
+| 全量检查      | `go test ./... && go build ./... && GOOS=js GOARCH=wasm go build ./... && go vet ./...` |
 
 - 浏览器端到端测试需先安装依赖：`npm -C browser/e2e install`；`go test ./browser/...` 会编译 wasm 并用 Playwright 在 Chromium 中运行
 - 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）依赖 `../salt-linker/salt-linker`，可用 `SALT_LINKER_BIN` 覆盖
