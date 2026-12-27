@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.1] - 2026-12-27
+
+- 变更: `gateway` / JS SDK 支持 `<friend>.<domain>` 隐式主页 service `@`；显式 `home.<friend>.<domain>` 仍为普通服务名 `home`
+
 ## [0.5.0] - 2026-12-27
 
 - 变更: 隧道多路复用由 `hashicorp/yamux` 切换为 `github.com/xtaci/smux` v1.5.63（不兼容旧会话），stream 支持 `CloseWrite` 半关闭；keepalive 改由 control stream 内部 ping/pong 实现
