@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] - 2026-12-27
+
+- 变更: 隧道多路复用由 `hashicorp/yamux` 切换为 `github.com/xtaci/smux` v1.5.63（不兼容旧会话），stream 支持 `CloseWrite` 半关闭；keepalive 改由 control stream 内部 ping/pong 实现
+- 变更: Go SDK `sdk.Node` 只保留隧道与 `OpenStream(ctx, peer)` / `Listen()`，移除内置 services 与 `sdk.Node.Do` / `Fetch`、`Config.Domain()`（不兼容变更）；未知 peer 返回 `sdk.ErrUnknownPeer`
+- 变更: `gateway` 保留为 JS SDK（`node.fetch` / `device.services`）的 HTTP 封装，新增 `OpenStream` 回调接入 `sdk.Node.OpenStream`；原生上层（如 we）自行基于 `Listen` / `OpenStream` 实现 HTTP
+
 ## [0.4.0] - 2026-12-23
 
 - 变更: profile 移除 `transportMode`（不兼容变更）
