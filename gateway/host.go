@@ -173,6 +173,29 @@ func (h *host) serveSession(ctx context.Context, sess *tunnel.Session, remote ne
 	}
 }
 
+func (h *host) serveListener(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{Handler: h.handler()}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = srv.Close()
+		<-errCh
+		return ctx.Err()
+	case serveErr := <-errCh:
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return serveErr
+	}
+}
+
 type sessionListener struct {
 	ctx    context.Context
 	cancel context.CancelFunc

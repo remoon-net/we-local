@@ -97,6 +97,7 @@
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
   - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct`（`policy`/`timeout`/`retryMin`/`retryMax`/`includeLoopback`/`stun`）；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
+  - 通用 stream（we-local 底层）：`sdk.Node.OpenStream(ctx, peer)` 直接打开裸 yamux stream（无前缀、无 service 路由）；`sdk.Node.Listen()` 返回入站裸流 `net.Listener`；`sdk` 不再内置 services，HTTP 服务由 `gateway.Node.ServeListener(ctx, ln)` 挂载
 
 ## 7. 未决问题
 - [x] 真实 salt-linker 联调：集成测试直接启动 `../salt-linker/salt-linker` 进程（临时 `--dir` + PocketBase API 创建 user/device/endpoint）

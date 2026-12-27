@@ -92,6 +92,15 @@ func (n *Node) ServeSessionRemote(ctx context.Context, sess *tunnel.Session, rem
 	return n.host.serveSession(ctx, sess, &net.TCPAddr{IP: ip, Port: 0})
 }
 
+// ServeListener serves inbound HTTP requests accepted from ln until ctx is
+// canceled or ln stops.
+func (n *Node) ServeListener(ctx context.Context, ln net.Listener) error {
+	if ln == nil {
+		return fmt.Errorf("gateway: nil listener")
+	}
+	return n.host.serveListener(ctx, ln)
+}
+
 // Close releases transport resources used by the node.
 func (n *Node) Close() error {
 	return n.client.close()

@@ -4,7 +4,6 @@ package sdk
 import (
 	"fmt"
 	"net"
-	"net/http"
 	"time"
 
 	"remoon.net/we-local/relay"
@@ -98,11 +97,10 @@ type DeviceConfig struct {
 	relay.DeviceConfig
 	HandshakeTimeout time.Duration
 	Session          tunnel.SessionConfig
-	Services         map[string]http.Handler
 }
 
 // DeviceOptions are the inbound settings replaced as a whole by
-// SetDeviceOptions. Link URLs and services are managed separately.
+// SetDeviceOptions. Link URLs are managed separately.
 type DeviceOptions struct {
 	HandshakeTimeout time.Duration
 	Session          tunnel.SessionConfig
@@ -112,7 +110,7 @@ type DeviceOptions struct {
 
 // Config is the initial node configuration source. NewNode reads it once;
 // later changes are made imperatively through Node methods (AddPeer /
-// UpdatePeer / RemovePeer, link/service methods, SetDeviceOptions, SetProfiles).
+// UpdatePeer / RemovePeer, link/stream methods, SetDeviceOptions, SetProfiles).
 type Config interface {
 	// Domain is the logical host suffix; empty means gateway.DefaultDomain.
 	Domain() string

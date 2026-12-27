@@ -91,11 +91,6 @@ func TestNewNodeFromConfig(t *testing.T) {
 			BackoffMin: 10 * time.Millisecond,
 			BackoffMax: 20 * time.Millisecond,
 		},
-		Services: map[string]http.Handler{
-			"echo": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, "ok")
-			}),
-		},
 	})
 	node, err := NewNode(cfg)
 	if err != nil {
@@ -304,31 +299,6 @@ func TestNodeImperativeDeviceOperations(t *testing.T) {
 	node.mu.Unlock()
 	if links != 0 {
 		t.Fatalf("links after remove = %d, want 0", links)
-	}
-
-	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "ok")
-	})
-	if err := node.AddService("Echo", echo); err != nil {
-		t.Fatalf("AddService: %v", err)
-	}
-	if err := node.AddService("echo", echo); err == nil {
-		t.Fatal("duplicate AddService succeeded")
-	}
-	if _, ok := node.serviceHandlers()["echo"]; !ok {
-		t.Fatal("service echo not found after AddService")
-	}
-	if err := node.RemoveService("echo"); err != nil {
-		t.Fatalf("RemoveService: %v", err)
-	}
-	if _, ok := node.serviceHandlers()["echo"]; ok {
-		t.Fatal("service echo still present after RemoveService")
-	}
-	if err := node.SetServices(map[string]http.Handler{"api": echo}); err != nil {
-		t.Fatalf("SetServices: %v", err)
-	}
-	if _, ok := node.serviceHandlers()["api"]; !ok {
-		t.Fatal("service api not found after SetServices")
 	}
 }
 

@@ -23,6 +23,7 @@ type jsConfig struct {
 	defaultProfile string
 	peers          []sdk.PeerConfig
 	device         *sdk.DeviceConfig
+	services       map[string]http.Handler
 }
 
 func (c *jsConfig) Domain() string                    { return c.domain }
@@ -72,8 +73,13 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 		return nil, err
 	}
 	var device *sdk.DeviceConfig
+	var services map[string]http.Handler
 	if deviceValue := cfg.Get("device"); !deviceValue.IsUndefined() && !deviceValue.IsNull() {
 		device, err = parseDeviceConfig(deviceValue)
+		if err != nil {
+			return nil, err
+		}
+		services, err = parseServices(deviceValue.Get("services"))
 		if err != nil {
 			return nil, err
 		}
@@ -90,7 +96,14 @@ func parseConfig(cfg js.Value) (*jsConfig, error) {
 			return nil, errors.New("welocal: create requires device or at least one peer with whipURLs")
 		}
 	}
-	return &jsConfig{domain: domain, profiles: profiles, defaultProfile: defaultProfile, peers: peers, device: device}, nil
+	return &jsConfig{
+		domain:         domain,
+		profiles:       profiles,
+		defaultProfile: defaultProfile,
+		peers:          peers,
+		device:         device,
+		services:       services,
+	}, nil
 }
 
 func parseProfiles(v js.Value) (map[string]sdk.Profile, error) {
@@ -384,10 +397,6 @@ func parseDeviceConfig(v js.Value) (*sdk.DeviceConfig, error) {
 		return nil, errors.New("welocal: device.linkURLs is required")
 	}
 	linkURLs := filterBrowserLinkURLs(rawLinkURLs)
-	services, err := parseServices(v.Get("services"))
-	if err != nil {
-		return nil, err
-	}
 	handshakeTimeout, err := parseDurationMillis(v.Get("handshakeTimeout"), "device.handshakeTimeout", 10*time.Second)
 	if err != nil {
 		return nil, err
@@ -407,7 +416,6 @@ func parseDeviceConfig(v js.Value) (*sdk.DeviceConfig, error) {
 			BackoffMax: backoffMax,
 		},
 		HandshakeTimeout: handshakeTimeout,
-		Services:         services,
 	}, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 
 	"remoon.net/we-local/carrier"
@@ -48,7 +47,7 @@ type LinkStatus struct {
 
 // Node is a running we-local node built from a Config. NewNode consumes Config
 // once to build the initial state; later changes are made imperatively through
-// AddPeer / UpdatePeer / RemovePeer, link and service methods, and
+// AddPeer / UpdatePeer / RemovePeer, link and stream methods, and
 // SetDeviceOptions. Call Close to stop all background work.
 type Node struct {
 	ctx     context.Context
@@ -69,7 +68,7 @@ type Node struct {
 	closed   bool
 	managers map[string]*relay.Manager
 	device   DeviceOptions
-	services map[string]http.Handler
+	listener *nodeListener
 	links    map[string]*linkWorker
 	inbound  map[*tunnel.Session]string
 
@@ -102,7 +101,6 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 
 	deviceOpts := DeviceOptions{}
-	services := make(map[string]http.Handler)
 	var initialLinks []string
 	if device, ok := cfg.Device(); ok {
 		d := *device
@@ -110,11 +108,6 @@ func NewNode(cfg Config) (*Node, error) {
 			return nil, err
 		}
 		deviceOpts = deviceOptionsFrom(d)
-		var err error
-		services, err = normalizeServices(d.Services)
-		if err != nil {
-			return nil, err
-		}
 		initialLinks = linkURLsFromConfig(d.DeviceConfig)
 	}
 
@@ -132,12 +125,11 @@ func NewNode(cfg Config) (*Node, error) {
 		peers:          peers,
 		managers:       make(map[string]*relay.Manager),
 		device:         deviceOpts,
-		services:       services,
+		listener:       newNodeListener(),
 		links:          make(map[string]*linkWorker),
 		inbound:        make(map[*tunnel.Session]string),
 	}
 	gw.SetFriendsFunc(n.friendSources)
-	gw.SetServicesFunc(n.serviceHandlers)
 
 	n.mu.Lock()
 	for name, peer := range peers {
@@ -248,16 +240,6 @@ func (s peerSessionSource) Session(ctx context.Context) (*tunnel.Session, error)
 		}
 		return nil, err
 	}
-}
-
-func (n *Node) serviceHandlers() map[string]http.Handler {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	handlers := make(map[string]http.Handler, len(n.services))
-	for name, handler := range n.services {
-		handlers[name] = handler
-	}
-	return handlers
 }
 
 // PeerStatus reports the connection state of a configured peer. The second
@@ -387,7 +369,7 @@ func (n *Node) startManagerLocked(name string) {
 		cfg.OnSession = func(sess *tunnel.Session) {
 			sctx, cancel := context.WithCancel(n.ctx)
 			defer cancel()
-			_ = n.gateway.ServeSessionRemote(sctx, sess, ip)
+			_ = n.serveSession(sctx, sess, ip)
 		}
 		return cfg, nil
 	})
@@ -604,7 +586,7 @@ func (n *Node) deviceConfig() (relay.DeviceConfig, error) {
 }
 
 // SetDeviceOptions replaces the inbound transport settings. They apply to new
-// handshakes and reconnects; link URLs and services are unaffected.
+// handshakes and reconnects; link URLs are unaffected.
 func (n *Node) SetDeviceOptions(opts DeviceOptions) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -665,78 +647,6 @@ func (n *Node) SetLinkURLs(urls []string) error {
 	for linkURL := range desired {
 		n.startLinkLocked(linkURL)
 	}
-	return nil
-}
-
-func normalizeServices(services map[string]http.Handler) (map[string]http.Handler, error) {
-	normalized := make(map[string]http.Handler, len(services))
-	for name, handler := range services {
-		key, err := validateService(name, handler)
-		if err != nil {
-			return nil, err
-		}
-		if _, exists := normalized[key]; exists {
-			return nil, fmt.Errorf("welocal: duplicate service %q", key)
-		}
-		normalized[key] = handler
-	}
-	return normalized, nil
-}
-
-func validateService(name string, handler http.Handler) (string, error) {
-	key := strings.ToLower(name)
-	if key == "" {
-		return "", errors.New("welocal: empty service name")
-	}
-	if handler == nil {
-		return "", fmt.Errorf("welocal: service %q has nil handler", key)
-	}
-	return key, nil
-}
-
-// SetServices replaces all inbound service handlers. They apply on the next
-// HTTP request.
-func (n *Node) SetServices(services map[string]http.Handler) error {
-	normalized, err := normalizeServices(services)
-	if err != nil {
-		return err
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed {
-		return errors.New("welocal: node is closed")
-	}
-	n.services = normalized
-	return nil
-}
-
-// AddService adds one inbound service handler.
-func (n *Node) AddService(name string, handler http.Handler) error {
-	key, err := validateService(name, handler)
-	if err != nil {
-		return err
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed {
-		return errors.New("welocal: node is closed")
-	}
-	if _, exists := n.services[key]; exists {
-		return fmt.Errorf("welocal: service %q already exists", key)
-	}
-	n.services[key] = handler
-	return nil
-}
-
-// RemoveService removes one inbound service handler.
-func (n *Node) RemoveService(name string) error {
-	key := strings.ToLower(name)
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed {
-		return errors.New("welocal: node is closed")
-	}
-	delete(n.services, key)
 	return nil
 }
 
@@ -823,11 +733,7 @@ func (n *Node) HandleCarrier(hctx context.Context, c carrier.Carrier) {
 	go func() {
 		_ = relay.RunDirect(sctx, sess, false, direct)
 	}()
-	if remoteIP != "" {
-		_ = n.gateway.ServeSessionRemote(sctx, sess, remoteIP)
-		return
-	}
-	_ = n.gateway.ServeSession(sctx, sess)
+	_ = n.serveSession(sctx, sess, remoteIP)
 }
 
 func (n *Node) trackInbound(name string, sess *tunnel.Session) bool {
@@ -887,6 +793,7 @@ func (n *Node) Close() error {
 		n.mu.Unlock()
 
 		n.cancel()
+		_ = n.listener.Close()
 		for _, mgr := range managers {
 			_ = mgr.Close()
 		}

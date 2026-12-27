@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall/js"
 
+	"remoon.net/we-local/gateway"
 	"remoon.net/we-local/sdk"
 )
 
@@ -45,6 +46,20 @@ func newNode(cfg js.Value) (*nodeHandle, error) {
 		node:      node,
 		closeDone: make(chan struct{}),
 		exit:      make(chan struct{}),
+	}
+	if len(parsed.services) > 0 {
+		gw, err := gateway.NewNode(gateway.NodeConfig{
+			Domain:   parsed.Domain(),
+			Services: parsed.services,
+		})
+		if err != nil {
+			cancel()
+			_ = node.Close()
+			return nil, err
+		}
+		go func() {
+			_ = gw.ServeListener(ctx, node.Listen())
+		}()
 	}
 	obj := js.Global().Get("Object").New()
 	obj.Set("fetch", js.FuncOf(h.fetch))
