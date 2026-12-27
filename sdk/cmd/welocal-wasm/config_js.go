@@ -26,7 +26,6 @@ type jsConfig struct {
 	services       map[string]http.Handler
 }
 
-func (c *jsConfig) Domain() string                    { return c.domain }
 func (c *jsConfig) Profiles() map[string]sdk.Profile  { return c.profiles }
 func (c *jsConfig) DefaultProfile() string            { return c.defaultProfile }
 func (c *jsConfig) Peers() []sdk.PeerConfig           { return c.peers }

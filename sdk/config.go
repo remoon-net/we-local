@@ -112,8 +112,6 @@ type DeviceOptions struct {
 // later changes are made imperatively through Node methods (AddPeer /
 // UpdatePeer / RemovePeer, link/stream methods, SetDeviceOptions, SetProfiles).
 type Config interface {
-	// Domain is the logical host suffix; empty means gateway.DefaultDomain.
-	Domain() string
 	// Profiles returns named transport policies keyed by profile name.
 	Profiles() map[string]Profile
 	// DefaultProfile names the profile used by peers without an explicit one.

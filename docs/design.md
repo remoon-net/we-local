@@ -194,23 +194,26 @@ browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 
 ### 逻辑主机与路由
 
-- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = we.localhost`，可通过 `sdk.Config.Domain()` 配置（空串用默认）。
+- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = we.localhost`；HTTP 封装（如 `gateway.Node`）可配置自定义 domain（空串用默认）。`sdk.Config` 不再包含 `Domain()`。
 - 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 2；`<service>` 为最左标签，`<friend>` 为次左标签，其余必须匹配 domain。
 - 每个 HTTP 请求对应一条 smux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
 
-### Go SDK（`gateway`）
+### HTTP 封装（`gateway`）
+
+`gateway` 包是仓库内的 HTTP-over-tunnel 封装，当前仅供 JS SDK 的 `node.fetch` / `device.services` 使用；原生上层（`we`）直接基于 `sdk.Node.OpenStream` / `Listen` 自建 HTTP 客户端和 `net/http.Server`，不依赖本包。`gateway.Node` 的 `OpenStream` 字段可直接接 `sdk.Node.OpenStream`。
 
 ```go
 node, _ := gateway.NewNode(gateway.NodeConfig{
-    Friends:   map[string]gateway.SessionSource{"alice": mgr}, // *relay.Manager 即 SessionSource
-    Services:  map[string]http.Handler{"grafana": handler},
-    Upstreams: map[string]string{"files": "127.0.0.1:9000"},
+    OpenStream: sdkNode.OpenStream, // 或 Friends: map[string]SessionSource{...}
+    Services:   map[string]http.Handler{"grafana": handler},
+    Upstreams:  map[string]string{"files": "127.0.0.1:9000"},
 })
-go node.ServeSession(ctx, sess)
+go node.ServeListener(ctx, sdkNode.Listen())
 resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 ```
 
 - `Node` 统一双向能力：
+  - `OpenStream`（推荐，接 `sdk.Node.OpenStream`）或 `Friends`（`SessionSource`）打开出站 stream。
   - `Do(req)` / `Fetch(ctx, url)`：返回 `*http.Response`（流式 body）；`ProxyHandler()` 可作为本地 HTTP 网关挂到 `http.Server`。
   - `ServeSession(ctx, sess)`：按 `<service>` 查表分发 `http.Handler` / 上游反代；从会话 `AcceptStream` 作为 `net.Listener` 交给 `http.Server`。
   - `ServeSessionRemote(ctx, sess, remoteIP)`：同上，但包装 accepted conn 的 `RemoteAddr()` 为 `<remoteIP>:0`，用于让入站 HTTP handler 看到配置的 peer IP（仅应用层，不改变真实 TCP 来源）。
@@ -226,7 +229,7 @@ resp, _ := node.Do(req) // req.URL = http://grafana.alice.we.localhost/...
 - 构建：`GOOS=js GOARCH=wasm go build -o sdk/js/welocal.wasm ./sdk/cmd/welocal-wasm`，并将 Go 自带 `wasm_exec.js` 放到同目录。
 - 初始化：`sdk/js/index.js` 为每次 `create(config)` 启动独立 wasm 实例（`WebAssembly.Module` 缓存复用）：`wasm_exec.js` 动态 import 一次、Node 自动补齐 `fs`/`path` 等全局；`config` 通过 `__welocalInit` 传给 Go，Go `main` 启动即解析配置并 resolve `init.result` Promise 返回 `node`；`node.close()` 清理后结束该 wasm 实例。`create(config, wasmUrl?, wasmExecUrl?)` 支持覆盖地址。
 - Go 端按文件拆分：`config_js.go`（配置解析并实现 `sdk.Config`）、`fetch_js.go`（节点/HTTP 桥接）、`host_js.go`（device 服务/上游转发）、`bridge_js.go`（Promise/错误转换）、`main_js.go`（启动与生命周期）。
-- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Domain`/`Profiles`/`DefaultProfile`/`Peers`/`Device`）、`Profile`/`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`Do`/`Fetch`/`OpenStream`/`Listen`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`；没有周期 reconcile 或轮询。peer 通过 `Profile` 引用命名 `Profile`（`Direct`，握手宣告的 `TransportMode` 由 `Direct.Policy` 推导：`relay_only` → relay、`direct_only` → direct、`auto` → relay+direct），出站 Manager 与入站 `RunDirect` 都按该 peer 生效的 profile 执行。允许空配置启动；`sdk.Node` 不内置 services，入站裸流通过 `Listen()` 返回的 `net.Listener` 交给上层，出站 friends 通过 `gateway.Node.SetFriendsFunc` 每请求读取当前 Manager 表。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，节点组装逻辑不再放在 wasm `package main`。
+- 可复用 Go 包 `sdk`（非 js 构建，可供 PocketBase 等原生侧实现配置）：定义 `Config` 接口（`Profiles`/`DefaultProfile`/`Peers`/`Device`）、`Profile`/`PeerConfig`/`DeviceConfig`/`DeviceOptions` 与 `Node`（`NewNode`/`OpenStream`/`Listen`/`Close`）。`NewNode` 只读取一次初始 `Config`，之后外部命令式操作：`AddPeer` / `UpdatePeer` / `RemovePeer`（删除时关闭出站 Manager/会话、按握手匹配关系关闭该 peer 的入站会话）、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `RemoveLinkURL` / `SetLinkURLs`；没有周期 reconcile 或轮询。peer 通过 `Profile` 引用命名 `Profile`（`Direct`，握手宣告的 `TransportMode` 由 `Direct.Policy` 推导：`relay_only` → relay、`direct_only` → direct、`auto` → relay+direct），出站 Manager 与入站 `RunDirect` 都按该 peer 生效的 profile 执行。允许空配置启动；`sdk.Node` 不内置 services/HTTP，入站裸流通过 `Listen()` 返回的 `net.Listener` 交给上层，出站通过 `OpenStream(ctx, peer)` 由上层按需读取当前 Manager 表；`sdk.Node` 不内置 `Do`/`Fetch`。JS 侧 `config_js.go` 解析 `create(config)` 后实现同一接口，由 wasm 侧（`gateway`）在其上实现 `node.fetch` / `device.services`，节点组装逻辑不再放在 wasm `package main`。
 - 常驻：main 启动 keepalive goroutine（`time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，同时不阻塞 JS 事件循环；`<-(h.exit)` 等待 `node.close()` 后退出。
 - 统一入口 `create(config)` 返回 `node`；每个 peer 关系独立密钥与凭证，`peers` 单表 + 节点级 `device`（linkURLs/services）：
 
@@ -275,5 +278,5 @@ await node.close();
 ## 16. 通用 Stream / TCP API（`sdk.Node`）
 
 - `tunnel.Session` 提供 smux 双向字节流（`net.Conn` 支持 `CloseWrite`）；`sdk.Node.OpenStream(ctx, peer) (net.Conn, error)` 复用 peer 的活跃 inbound session 或 outbound Manager，直接打开一条裸 smux stream（不写前缀、不做 service 路由）。
-- `sdk.Node.Listen() net.Listener` 返回节点级入站裸流 listener，接受所有 peer session 上好友发起的 stream；accepted conn 的 `RemoteAddr` 在配置了 peer IP 时为 `<peerIP>:0`。node 不再内置 services，HTTP 服务由上层通过 `gateway.Node.ServeListener(ctx, ln)`（或自建 `http.Server`）挂到该 listener 上。
+- `sdk.Node.Listen() net.Listener` 返回节点级入站裸流 listener，接受所有 peer session 上好友发起的 stream；accepted conn 的 `RemoteAddr` 在配置了 peer IP 时为 `<peerIP>:0`。node 不再内置 services/HTTP，原生上层（`we`）直接用 `http.Server` 接该 listener 并按 Host 路由；JS SDK 用 `gateway.Node.ServeListener(ctx, ln)` 挂 HTTP 服务。
 - JS SDK `device.services` 仍是纯 HTTP（handler function / 上游 URL），由 JS 桥接层在 `node.Listen()` 上运行 `gateway.Node` 实现，不暴露原始 stream/TCP 形态。

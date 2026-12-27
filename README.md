@@ -94,7 +94,7 @@ await node.close()
 
 ## 快速开始（Go SDK）
 
-Go 侧可直接使用 `gateway.Node`（出站 `Do` / `Fetch` / `ProxyHandler`，入站 `ServeSession` / `ServeListener`），或用 `sdk.NewNode` 组合 `relay.Manager`、设备接入构成完整节点，并通过 `OpenStream(ctx, peer)` 打开裸 stream、`Listen() net.Listener` 接收裸入站 stream；按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs` 做命令式变更。连接状态可通过 `sdk.Node.PeerStatus(name)` / `PeerStatuses()` 查询（返回连接方向、`relay`/`direct` 传输与会话 ID）。`relay.ManagerConfig.OnDemand` 可启用按需连接：仅在 `Session` 等待时拨号，会话结束后不自动重连。同时支持在 we-local 的 JS SDK 中通过 `peers[name].onDemand` 配置按需连接，供浏览器端按需主动发起连接。`DeviceConfig` / `DeviceOptions` 的 `Session` 字段及拨号配置的 `Dial.Session` 可传入 `tunnel.SessionConfig` 控制会话空闲超时。
+Go 侧使用 `sdk.NewNode` 组合 `relay.Manager`、设备接入构成完整节点，并通过 `OpenStream(ctx, peer)` 打开裸 stream、`Listen() net.Listener` 接收裸入站 stream；按需调用 `AddPeer` / `UpdatePeer` / `RemovePeer`、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL` / `SetLinkURLs` 做命令式变更。`sdk.Node` 只暴露隧道与 `Listen` / `OpenStream`，HTTP over tunnel 由上层自行封装。连接状态可通过 `sdk.Node.PeerStatus(name)` / `PeerStatuses()` 查询（返回连接方向、`relay`/`direct` 传输与会话 ID）。`relay.ManagerConfig.OnDemand` 可启用按需连接：仅在 `Session` 等待时拨号，会话结束后不自动重连。同时支持在 we-local 的 JS SDK 中通过 `peers[name].onDemand` 配置按需连接，供浏览器端按需主动发起连接。`DeviceConfig` / `DeviceOptions` 的 `Session` 字段及拨号配置的 `Dial.Session` 可传入 `tunnel.SessionConfig` 控制会话空闲超时。
 
 ## 开发
 

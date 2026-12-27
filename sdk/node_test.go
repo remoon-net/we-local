@@ -5,30 +5,22 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
+	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"remoon.net/we-local/carrier"
-	"remoon.net/we-local/gateway"
 	"remoon.net/we-local/relay"
 	"remoon.net/we-local/tunnel"
 )
 
 type testConfig struct {
 	mu             sync.Mutex
-	domain         string
 	profiles       map[string]Profile
 	defaultProfile string
 	peers          []PeerConfig
 	device         *DeviceConfig
-}
-
-func (c *testConfig) Domain() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.domain
 }
 
 func (c *testConfig) Profiles() map[string]Profile {
@@ -109,30 +101,6 @@ func TestNewNodeFromConfig(t *testing.T) {
 	}
 }
 
-func TestNewNodeCustomDomain(t *testing.T) {
-	node, err := NewNode(&testConfig{domain: "custom.localhost"})
-	if err != nil {
-		t.Fatalf("NewNode: %v", err)
-	}
-	defer func() { _ = node.Close() }()
-
-	req, err := http.NewRequest(http.MethodGet, "http://echo.alice.custom.localhost/", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	if _, err := node.Do(req); !errors.Is(err, gateway.ErrUnknownFriend) {
-		t.Fatalf("custom domain err = %v, want ErrUnknownFriend", err)
-	}
-
-	legacyReq, err := http.NewRequest(http.MethodGet, "http://echo.alice.we.localhost/", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	if _, err := node.Do(legacyReq); !errors.Is(err, gateway.ErrInvalidHost) {
-		t.Fatalf("legacy domain err = %v, want ErrInvalidHost", err)
-	}
-}
-
 func TestNodeImperativePeerOperations(t *testing.T) {
 	node, err := NewNode(&testConfig{})
 	if err != nil {
@@ -140,18 +108,17 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	}
 	defer func() { _ = node.Close() }()
 
-	do := func(timeout time.Duration) error {
+	open := func(timeout time.Duration) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://echo.alice.we.localhost/", nil)
-		if err != nil {
-			t.Fatalf("new request: %v", err)
+		stream, err := node.OpenStream(ctx, "alice")
+		if err == nil {
+			_ = stream.Close()
 		}
-		_, err = node.Do(req)
 		return err
 	}
-	if err := do(time.Second); !errors.Is(err, gateway.ErrUnknownFriend) {
-		t.Fatalf("Do before add err = %v, want ErrUnknownFriend", err)
+	if err := open(time.Second); !errors.Is(err, ErrUnknownPeer) {
+		t.Fatalf("OpenStream before add err = %v, want ErrUnknownPeer", err)
 	}
 
 	peer := PeerConfig{
@@ -172,8 +139,8 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	if err := node.AddPeer(PeerConfig{Name: "bad", IP: "not-an-ip"}); err == nil {
 		t.Fatal("AddPeer accepted invalid IP")
 	}
-	if err := do(100 * time.Millisecond); errors.Is(err, gateway.ErrUnknownFriend) || err == nil {
-		t.Fatalf("Do after add err = %v, want session/dial error", err)
+	if err := open(100 * time.Millisecond); errors.Is(err, ErrUnknownPeer) || err == nil {
+		t.Fatalf("OpenStream after add err = %v, want session/dial error", err)
 	}
 
 	peer.WhipURLs = nil
@@ -197,8 +164,8 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	if hasManager {
 		t.Fatal("UpdatePeer removing whipURLs did not close the manager")
 	}
-	if err := do(100 * time.Millisecond); !errors.Is(err, ErrPeerNotConnected) {
-		t.Fatalf("Do without manager or inbound session err = %v, want ErrPeerNotConnected", err)
+	if err := open(100 * time.Millisecond); !errors.Is(err, ErrPeerNotConnected) {
+		t.Fatalf("OpenStream without manager or inbound session err = %v, want ErrPeerNotConnected", err)
 	}
 
 	if err := node.UpdatePeer(PeerConfig{Name: "missing"}); err == nil {
@@ -207,8 +174,8 @@ func TestNodeImperativePeerOperations(t *testing.T) {
 	if err := node.RemovePeer("alice"); err != nil {
 		t.Fatalf("RemovePeer: %v", err)
 	}
-	if err := do(time.Second); !errors.Is(err, gateway.ErrUnknownFriend) {
-		t.Fatalf("Do after remove err = %v, want ErrUnknownFriend", err)
+	if err := open(time.Second); !errors.Is(err, ErrUnknownPeer) {
+		t.Fatalf("OpenStream after remove err = %v, want ErrUnknownPeer", err)
 	}
 }
 
@@ -514,54 +481,55 @@ func TestNodeReusesInboundSessionForOutboundRequests(t *testing.T) {
 	}
 	defer sess.Close()
 
-	gw, err := gateway.NewNode(gateway.NodeConfig{
-		Services: map[string]http.Handler{
-			"echo": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, "ok")
-			}),
-		},
-	})
-	if err != nil {
-		t.Fatalf("gateway.NewNode: %v", err)
-	}
-	defer func() { _ = gw.Close() }()
-	gwDone := make(chan struct{})
+	acceptCh := make(chan net.Conn, 1)
 	go func() {
-		_ = gw.ServeSession(ctx, sess)
-		close(gwDone)
+		accepted, err := sess.AcceptStream(ctx)
+		if err == nil {
+			acceptCh <- accepted
+		}
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
+	var lastErr error
 	for {
-		reqCtx, reqCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://echo.alice.we.localhost/", nil)
+		openCtx, openCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		stream, err := node.OpenStream(openCtx, "alice")
 		if err != nil {
-			reqCancel()
-			t.Fatalf("new request: %v", err)
-		}
-		resp, err := node.Do(req)
-		if err == nil {
-			body, readErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			reqCancel()
-			if readErr == nil && resp.StatusCode == http.StatusOK && string(body) == "ok" {
-				break
+			openCancel()
+			lastErr = err
+			if time.Now().After(deadline) {
+				t.Fatalf("inbound-only peer stream failed: %v", lastErr)
 			}
-		} else {
-			reqCancel()
+			time.Sleep(20 * time.Millisecond)
+			continue
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("inbound-only peer request failed: err=%v", err)
+		var peer net.Conn
+		select {
+		case peer = <-acceptCh:
+		case <-time.After(time.Second):
+			openCancel()
+			_ = stream.Close()
+			t.Fatal("visitor did not accept outbound stream")
 		}
-		time.Sleep(20 * time.Millisecond)
+		openCancel()
+		_ = stream.SetDeadline(time.Now().Add(time.Second))
+		_ = peer.SetDeadline(time.Now().Add(time.Second))
+		if _, err := stream.Write([]byte("ok")); err != nil {
+			t.Fatalf("stream write: %v", err)
+		}
+		buf := make([]byte, 2)
+		if _, err := io.ReadFull(peer, buf); err != nil {
+			t.Fatalf("peer read: %v", err)
+		}
+		if string(buf) != "ok" {
+			t.Fatalf("peer read = %q, want ok", buf)
+		}
+		_ = stream.Close()
+		_ = peer.Close()
+		break
 	}
 
 	_ = sess.Close()
-	select {
-	case <-gwDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("gateway ServeSession did not exit after session close")
-	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"remoon.net/we-local/carrier"
-	"remoon.net/we-local/gateway"
 	"remoon.net/we-local/relay"
 	"remoon.net/we-local/tunnel"
 )
@@ -129,8 +128,8 @@ func TestNodeOpenStream(t *testing.T) {
 		t.Fatalf("raw read = %q, want %q", buf, reply)
 	}
 
-	if _, err := node.OpenStream(ctx, "bob"); !errors.Is(err, gateway.ErrUnknownFriend) {
-		t.Fatalf("unknown peer err = %v, want ErrUnknownFriend", err)
+	if _, err := node.OpenStream(ctx, "bob"); !errors.Is(err, ErrUnknownPeer) {
+		t.Fatalf("unknown peer err = %v, want ErrUnknownPeer", err)
 	}
 	if _, err := node.OpenStream(ctx, ""); err == nil {
 		t.Fatal("OpenStream accepted empty peer")

@@ -16,6 +16,8 @@ type NodeConfig struct {
 	Domain string
 	// Friends maps <friend> labels to outbound session sources.
 	Friends map[string]SessionSource
+	// OpenStream opens a raw stream to a friend label instead of using Friends.
+	OpenStream StreamOpener
 	// Services maps <service> labels to inbound HTTP handlers.
 	Services map[string]http.Handler
 	// Upstreams maps <service> labels to reverse-proxy targets for inbound
@@ -32,7 +34,7 @@ type Node struct {
 
 // NewNode validates cfg and returns a Node.
 func NewNode(cfg NodeConfig) (*Node, error) {
-	c, err := newClient(clientConfig{Domain: cfg.Domain, Friends: cfg.Friends})
+	c, err := newClient(clientConfig{Domain: cfg.Domain, Friends: cfg.Friends, OpenStream: cfg.OpenStream})
 	if err != nil {
 		return nil, err
 	}

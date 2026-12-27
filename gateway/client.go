@@ -19,18 +19,25 @@ type SessionSource interface {
 	Session(ctx context.Context) (*tunnel.Session, error)
 }
 
+// StreamOpener opens one raw tunnel stream to a friend label. sdk.Node's
+// OpenStream method satisfies it.
+type StreamOpener func(ctx context.Context, friend string) (net.Conn, error)
+
 // clientConfig configures the outbound side of a gateway Node.
 type clientConfig struct {
 	// Domain is the logical suffix; empty means DefaultDomain.
 	Domain string
 	// Friends maps <friend> labels to their session sources.
 	Friends map[string]SessionSource
+	// OpenStream, when set, opens streams directly instead of using Friends.
+	OpenStream StreamOpener
 }
 
 // client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
 // requests over smux streams of the friend's tunnel session.
 type client struct {
-	domain string
+	domain     string
+	openStream StreamOpener
 
 	mu          sync.RWMutex
 	friends     map[string]SessionSource
@@ -81,8 +88,9 @@ func newClient(cfg clientConfig) (*client, error) {
 		friends[name] = src
 	}
 	c := &client{
-		domain:  domain,
-		friends: friends,
+		domain:     domain,
+		friends:    friends,
+		openStream: cfg.OpenStream,
 	}
 	c.transport = &http.Transport{
 		Proxy:             nil,
@@ -96,6 +104,13 @@ func (c *client) dialContext(ctx context.Context, network, addr string) (net.Con
 	_, friend, err := parseHost(addr, c.domain)
 	if err != nil {
 		return nil, err
+	}
+	if c.openStream != nil {
+		stream, err := c.openStream(ctx, friend)
+		if err != nil {
+			return nil, fmt.Errorf("gateway: open stream %q: %w", friend, err)
+		}
+		return stream, nil
 	}
 	src, ok := c.friendSource(friend)
 	if !ok {
@@ -132,8 +147,10 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := c.friendSource(friend); !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownFriend, friend)
+	if c.openStream == nil {
+		if _, ok := c.friendSource(friend); !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownFriend, friend)
+		}
 	}
 	removeHopByHopHeaders(req.Header)
 	return c.transport.RoundTrip(req)

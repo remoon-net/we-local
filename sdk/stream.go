@@ -7,7 +7,6 @@ import (
 	"net"
 	"sync"
 
-	"remoon.net/we-local/gateway"
 	"remoon.net/we-local/tunnel"
 )
 
@@ -18,7 +17,7 @@ func (n *Node) OpenStream(ctx context.Context, peer string) (net.Conn, error) {
 		return nil, errors.New("welocal: empty peer name")
 	}
 	if _, ok := n.peerConfig(peer); !ok {
-		return nil, fmt.Errorf("%w: %s", gateway.ErrUnknownFriend, peer)
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer)
 	}
 	sess, err := (peerSessionSource{node: n, name: peer}).Session(ctx)
 	if err != nil {

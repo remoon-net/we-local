@@ -208,7 +208,7 @@ const node = await create({
   - 由 JS `fetch` 转发，路径与 query 拼接到上游；上游不可达返回 `502`。
   - Node 可直接访问 `127.0.0.1` 端口；浏览器受同源/CORS 限制。
 
-`create` 内部组合 `sdk.Node`（+ `relay.Manager`、`relay.ServeDevice` / `tunnel.Accept` / `relay.RunDirect`）；`device.services` 由 `gateway.Node` 通过 `ServeListener(ctx, node.Listen())` 挂在 `sdk.Node.Listen()` 返回的裸流 listener 上。
+`create` 内部组合 `sdk.Node`（+ `relay.Manager`、`relay.ServeDevice` / `tunnel.Accept` / `relay.RunDirect`）；`node.fetch` 与 `device.services` 由 `gateway.Node` 基于 `node.OpenStream` / `node.Listen()` 实现：出站每请求用 `node.OpenStream` 开流，入站通过 `ServeListener(ctx, node.Listen())` 挂在裸流 listener 上。
 
 ## 配对与 PSK 说明
 

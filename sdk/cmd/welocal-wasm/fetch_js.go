@@ -22,6 +22,7 @@ type nodeHandle struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	node      *sdk.Node
+	gateway   *gateway.Node
 	object    js.Value
 	closeOnce sync.Once
 	closeDone chan struct{}
@@ -39,24 +40,25 @@ func newNode(cfg js.Value) (*nodeHandle, error) {
 	if err != nil {
 		return nil, err
 	}
+	gw, err := gateway.NewNode(gateway.NodeConfig{
+		Domain:     parsed.domain,
+		Services:   parsed.services,
+		OpenStream: node.OpenStream,
+	})
+	if err != nil {
+		_ = node.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &nodeHandle{
 		ctx:       ctx,
 		cancel:    cancel,
 		node:      node,
+		gateway:   gw,
 		closeDone: make(chan struct{}),
 		exit:      make(chan struct{}),
 	}
 	if len(parsed.services) > 0 {
-		gw, err := gateway.NewNode(gateway.NodeConfig{
-			Domain:   parsed.Domain(),
-			Services: parsed.services,
-		})
-		if err != nil {
-			cancel()
-			_ = node.Close()
-			return nil, err
-		}
 		go func() {
 			_ = gw.ServeListener(ctx, node.Listen())
 		}()
@@ -74,7 +76,7 @@ func (h *nodeHandle) fetch(this js.Value, args []js.Value) any {
 		if err != nil {
 			return js.Undefined(), err
 		}
-		resp, err := h.node.Do(req)
+		resp, err := h.gateway.Do(req)
 		if err != nil {
 			return js.Undefined(), err
 		}
@@ -88,6 +90,7 @@ func (h *nodeHandle) close(this js.Value, args []js.Value) any {
 	h.closeOnce.Do(func() {
 		go func() {
 			h.cancel()
+			_ = h.gateway.Close()
 			h.closeErr = h.node.Close()
 			close(h.closeDone)
 		}()

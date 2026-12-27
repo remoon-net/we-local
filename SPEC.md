@@ -32,7 +32,7 @@
 
 ### 做（阶段 4：HTTP 服务访问 SDK）
 - WebSocket 依赖切换为 `github.com/shynome/websocket`（支持浏览器 wasm）
-- Go SDK `gateway`：统一节点 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain})`）同时提供双向能力：
+- HTTP 封装 `gateway`（仓库内 JS SDK 使用；原生 `we` 直接基于 `sdk.Node.OpenStream`/`Listen` 自建 HTTP）：统一节点 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain, OpenStream})`）同时提供双向能力：
   - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 smux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
@@ -97,7 +97,7 @@
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
   - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct`（`policy`/`timeout`/`retryMin`/`retryMax`/`includeLoopback`/`stun`）；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
-  - 通用 stream（we-local 底层）：`sdk.Node.OpenStream(ctx, peer)` 直接打开裸 smux stream（无前缀、无 service 路由，返回的 `net.Conn` 支持 `CloseWrite`）；`sdk.Node.Listen()` 返回入站裸流 `net.Listener`；`sdk` 不再内置 services，HTTP 服务由 `gateway.Node.ServeListener(ctx, ln)` 挂载
+  - 通用 stream（we-local 底层）：`sdk.Node.OpenStream(ctx, peer)` 直接打开裸 smux stream（无前缀、无 service 路由，返回的 `net.Conn` 支持 `CloseWrite`）；`sdk.Node.Listen()` 返回入站裸流 `net.Listener`；`sdk` 不再内置 services，也不再内置 `Do`/`Fetch`；`gateway` 包仅作为仓库内 JS SDK（`device.services` / `node.fetch`）的 HTTP 封装，原生上层（如 `we`）直接使用 `OpenStream` / `Listen` 自建 HTTP
 
 ## 7. 未决问题
 - [x] 真实 salt-linker 联调：集成测试直接启动 `../salt-linker/salt-linker` 进程（临时 `--dir` + PocketBase API 创建 user/device/endpoint）

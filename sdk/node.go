@@ -5,11 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 
 	"remoon.net/we-local/carrier"
-	"remoon.net/we-local/gateway"
 	"remoon.net/we-local/relay"
 	"remoon.net/we-local/tunnel"
 )
@@ -27,6 +25,10 @@ const (
 // ErrPeerNotConnected reports an outbound request to a peer that has neither an
 // outbound manager nor an active inbound session.
 var ErrPeerNotConnected = errors.New("welocal: peer not connected")
+
+// ErrUnknownPeer reports an outbound stream request to a peer that is not
+// configured on the node.
+var ErrUnknownPeer = errors.New("welocal: unknown peer")
 
 // PeerStatus describes the current tunnel connection state of one peer.
 type PeerStatus struct {
@@ -50,9 +52,8 @@ type LinkStatus struct {
 // AddPeer / UpdatePeer / RemovePeer, link and stream methods, and
 // SetDeviceOptions. Call Close to stop all background work.
 type Node struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	gateway *gateway.Node
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	profilesMu     sync.RWMutex
 	profiles       map[string]Profile
@@ -111,15 +112,10 @@ func NewNode(cfg Config) (*Node, error) {
 		initialLinks = linkURLsFromConfig(d.DeviceConfig)
 	}
 
-	gw, err := gateway.NewNode(gateway.NodeConfig{Domain: cfg.Domain()})
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
 		ctx:            ctx,
 		cancel:         cancel,
-		gateway:        gw,
 		profiles:       profiles,
 		defaultProfile: defaultProfile,
 		peers:          peers,
@@ -129,7 +125,6 @@ func NewNode(cfg Config) (*Node, error) {
 		links:          make(map[string]*linkWorker),
 		inbound:        make(map[*tunnel.Session]string),
 	}
-	gw.SetFriendsFunc(n.friendSources)
 
 	n.mu.Lock()
 	for name, peer := range peers {
@@ -188,16 +183,6 @@ func (n *Node) currentPeers() []PeerConfig {
 		peers = append(peers, peer)
 	}
 	return peers
-}
-
-func (n *Node) friendSources() map[string]gateway.SessionSource {
-	n.peersMu.RLock()
-	defer n.peersMu.RUnlock()
-	sources := make(map[string]gateway.SessionSource, len(n.peers))
-	for name := range n.peers {
-		sources[name] = peerSessionSource{node: n, name: name}
-	}
-	return sources
 }
 
 // peerSessionSource resolves a peer's session, preferring an active inbound
@@ -680,7 +665,7 @@ func deviceOptionsFrom(dev DeviceConfig) DeviceOptions {
 }
 
 // HandleCarrier accepts an inbound friend carrier, performs the Noise
-// handshake against configured peers and serves the gateway on the session.
+// handshake against configured peers and feeds accepted streams into Listen.
 // It blocks until the session ends.
 func (n *Node) HandleCarrier(hctx context.Context, c carrier.Carrier) {
 	n.mu.Lock()
@@ -758,20 +743,6 @@ func (n *Node) untrackInbound(sess *tunnel.Session) {
 	n.mu.Unlock()
 }
 
-// Do sends req to <service>.<friend>.<domain> and returns the response.
-func (n *Node) Do(req *http.Request) (*http.Response, error) {
-	return n.gateway.Do(req)
-}
-
-// Fetch performs a GET request to rawURL.
-func (n *Node) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	return n.Do(req)
-}
-
 // Close stops the node and waits for all background goroutines to exit.
 func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
@@ -801,7 +772,6 @@ func (n *Node) Close() error {
 			_ = sess.Close()
 		}
 		n.wg.Wait()
-		_ = n.gateway.Close()
 	})
 	return nil
 }
