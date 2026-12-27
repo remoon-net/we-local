@@ -28,7 +28,7 @@ type clientConfig struct {
 }
 
 // client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
-// requests over yamux streams of the friend's tunnel session.
+// requests over smux streams of the friend's tunnel session.
 type client struct {
 	domain string
 

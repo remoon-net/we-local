@@ -12,7 +12,7 @@
         │  1 个 WS 帧 / 1 条 DC 消息 = 1 个 KCP 包
 KCP（消息模式，MTU 1200）          ← 可靠、有序；切换时状态不重建
   │
-yamux                             ← 多路复用
+smux                              ← 多路复用
   ├─ control stream                ← SDP/ICE、keepalive、断开原因
   └─ data streams                  ← 每个上层请求 / 升级连接一条
 ```
@@ -92,8 +92,8 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 - 参数：窗口 128/128、`NoDelay(0, 40, 0, 0)`、update 间隔 10ms。
 - 不直接用 kcp-go 的高层 `Session`/`NewConn`，而是用 `kcp.NewKCP(conv, output)` 直控，
   `output` 回调把待发包送入写循环，从而能按载体切换写出路径。
-- `kcpConn` 把 KCP 的完整消息队列适配成 `net.Conn` 供 yamux 使用；单条消息上限 32KiB，
-  避免 yamux 大帧撑爆接收窗口。
+- `kcpConn` 把 KCP 的完整消息队列适配成 `net.Conn` 供 smux 使用；单条消息上限 32KiB，
+  避免 smux 大帧撑爆接收窗口。
 
 ## 6. 无缝切换（UseDirect）
 
@@ -109,12 +109,13 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
    再读一个 drain 窗口（≈2×srtt，上限 1s）收完在途段，然后 `Close(1000)`。
 5. 切换不需要额外消息；直连断开时自动回落 relay。
 
-## 7. yamux
+## 7. smux
 
-- 每条会话一条 yamux session；会话建立后立即开一条 control stream（keepalive、断开原因、切换后控制）。
-- data stream 按需打开，对应每个上层请求 / 升级连接。
-- keepalive 与空闲回收：`SessionConfig` 可配 `KeepAliveInterval`（默认 30s）、`KeepAliveTimeout`（默认 10s，用于 yamux 写超时/keepalive ping 超时）、`IdleTimeout`（默认 5m；负值禁用）。idle 只按应用流读写计活动，keepalive 不刷新 idle；到期以 `ErrIdleTimeout` 关闭。
-- 关闭顺序：先标记 closing，给 control stream 设过期 deadline 并等待 control 读循环退出，再给所有活跃 stream 设过期 deadline，最后关闭 yamux session（避免 wasm 协作调度下 yamux `Stream.Read` 在 shutdownCh 上自旋）。
+- 每条会话一条 smux session（协议版本 1；关闭 smux 自带 NOP keepalive，改由 tunnel 控制流 ping/pong）；会话建立后立即开一条 control stream（keepalive、断开原因、切换后控制）。
+- data stream 按需打开，对应每个上层请求 / 升级连接；smux stream 支持 `CloseWrite()` 半关闭，`trackedStream` 与 `sdk.remoteAddrConn` 会透传该能力。
+- keepalive 与空闲回收：`SessionConfig` 可配 `KeepAliveInterval`（默认 30s）、`KeepAliveTimeout`（默认 10s，等待 keepalive ping 响应 / 写超时）、`IdleTimeout`（默认 5m；负值禁用）。tunnel 层在 control stream 上发送内部 `_keepalive_ping` / `_keepalive_ack` 消息，双方独立配置 keepalive 也能正常互探；idle 只按应用流读写/打开/半关闭活动计，keepalive 不刷新 idle；到期以 `ErrIdleTimeout` 关闭。
+- 关闭顺序：先标记 closing，给 control stream 设过期 deadline 并等待 control 读循环退出，再给所有活跃 stream 设过期 deadline，最后关闭 smux session。
+- 注意：`relay/device.go` 与 salt-linker 之间的设备 link 协议仍使用 yamux（salt-linker 侧固定），不属于隧道内 smux 多路复用。
 
 ## 8. salt-linker 接入
 
@@ -144,7 +145,7 @@ version(1) | kind(1) | nonce(8, BE) | AEAD(ciphertext)
 ## 10. wasm / 浏览器
 
 - 纯 Go 核心（`carrier/`、`tunnel/`）不 import 网络 / 文件系统，保证 `GOOS=js GOARCH=wasm` 可编译。
-- WS 载体在 wasm 下由 `github.com/shynome/websocket` 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / yamux / KCP / Noise 复用同一套 Go 代码。
+- WS 载体在 wasm 下由 `github.com/shynome/websocket` 的 js 实现桥接浏览器原生 WebSocket；WebRTC 直连复用 `relay/` 的 pion/webrtc/v4 路径（其自带 js/wasm 实现），策略、后台重试、自动重连复用 `relay.RunDirect` / `relay.Manager`，tunnel / smux / KCP / Noise 复用同一套 Go 代码。
 - `browser/cmd/e2e` 是 e2e 用 wasm 入口：从 URL query 读配置，先经配对码完成首次配对并接收设备下发的 PSK（`RecvPSK`），再用 PSK 新建 `relay.Manager` 执行「WS 中继连接 → 直连自动升级 → 中继关闭 → 断线重连（仍用 PSK）并重新升级直连 → 回显校验」，结果写入 `window.__welocalResult`。
 - `browser/e2e_test.go` 编译 wasm、启动本地模拟 salt-linker + Go 设备节点（首配时下发 PSK，之后用 PSK 接受连接），用 Playwright（`browser/e2e/run.mjs`）在 Chromium 中跑页面并校验结果。
 
@@ -195,7 +196,7 @@ browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 
 - 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = we.localhost`，可通过 `sdk.Config.Domain()` 配置（空串用默认）。
 - 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 2；`<service>` 为最左标签，`<friend>` 为次左标签，其余必须匹配 domain。
-- 每个 HTTP 请求对应一条 yamux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
+- 每个 HTTP 请求对应一条 smux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
 
 ### Go SDK（`gateway`）
 
@@ -273,6 +274,6 @@ await node.close();
 
 ## 16. 通用 Stream / TCP API（`sdk.Node`）
 
-- `tunnel.Session` 提供 yamux 双向字节流；`sdk.Node.OpenStream(ctx, peer) (net.Conn, error)` 复用 peer 的活跃 inbound session 或 outbound Manager，直接打开一条裸 yamux stream（不写前缀、不做 service 路由）。
+- `tunnel.Session` 提供 smux 双向字节流（`net.Conn` 支持 `CloseWrite`）；`sdk.Node.OpenStream(ctx, peer) (net.Conn, error)` 复用 peer 的活跃 inbound session 或 outbound Manager，直接打开一条裸 smux stream（不写前缀、不做 service 路由）。
 - `sdk.Node.Listen() net.Listener` 返回节点级入站裸流 listener，接受所有 peer session 上好友发起的 stream；accepted conn 的 `RemoteAddr` 在配置了 peer IP 时为 `<peerIP>:0`。node 不再内置 services，HTTP 服务由上层通过 `gateway.Node.ServeListener(ctx, ln)`（或自建 `http.Server`）挂到该 listener 上。
 - JS SDK `device.services` 仍是纯 HTTP（handler function / 上游 URL），由 JS 桥接层在 `node.Listen()` 上运行 `gateway.Node` 实现，不暴露原始 stream/TCP 形态。

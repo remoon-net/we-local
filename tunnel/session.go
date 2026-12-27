@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -9,14 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	kcp "github.com/xtaci/kcp-go/v5"
+	"github.com/xtaci/smux"
 
 	"remoon.net/we-local/carrier"
 )
 
 // Session is one established friend tunnel: Noise handshake, KCP, and (from
-// T4 on) a yamux multiplexer on top.
+// T4 on) a smux multiplexer on top.
 type Session struct {
 	id            string
 	transportMode uint8
@@ -35,7 +36,7 @@ type Session struct {
 	conn *kcpConn
 
 	resMu          sync.Mutex
-	mux            *yamux.Session
+	mux            *smux.Session
 	control        net.Conn
 	controlMu      sync.Mutex
 	controlSendMu  sync.Mutex
@@ -44,6 +45,7 @@ type Session struct {
 	controlSignal  chan struct{}
 	controlLoop    bool
 	controlDone    chan struct{}
+	keepAliveAck   chan struct{}
 
 	pskSendMu  sync.Mutex
 	pskAckMu   sync.Mutex
@@ -120,6 +122,7 @@ func newSession(initiator bool, res handshakeResult, relay carrier.Carrier, sess
 		recv:          newMessageQueue(),
 		controlSignal: make(chan struct{}, 1),
 		controlDone:   make(chan struct{}),
+		keepAliveAck:  make(chan struct{}, 1),
 		pskSignal:     make(chan struct{}, 1),
 		streams:       make(map[net.Conn]struct{}),
 		directFirst:   make(chan struct{}),
@@ -137,11 +140,8 @@ func newSession(initiator bool, res handshakeResult, relay carrier.Carrier, sess
 	go s.writeLoop()
 	go s.relayReadLoop()
 	go s.updateLoop()
-	if cfg.IdleTimeout > 0 {
-		go s.idleLoop(cfg.IdleTimeout)
-	}
 
-	mux, err := newMux(s.conn, initiator, cfg)
+	mux, err := newMux(s.conn, initiator)
 	if err != nil {
 		s.closeWithErr(err)
 		return nil, err
@@ -173,6 +173,10 @@ func newSession(initiator bool, res handshakeResult, relay carrier.Carrier, sess
 	s.controlLoop = true
 	s.resMu.Unlock()
 	go s.controlReadLoop()
+	go s.keepAliveLoop(cfg.KeepAliveInterval, cfg.KeepAliveTimeout)
+	if cfg.IdleTimeout > 0 {
+		go s.idleLoop(cfg.IdleTimeout)
+	}
 	return s, nil
 }
 
@@ -184,7 +188,7 @@ func (s *Session) errOr(fallback error) error {
 }
 
 // waitApplicationStream blocks application streams until a direct carrier is
-// active when RequireDirect was called. Tunnel-internal traffic (yamux control
+// active when RequireDirect was called. Tunnel-internal traffic (smux control
 // stream and keepalives) is not gated.
 func (s *Session) waitApplicationStream(ctx context.Context) error {
 	s.carrierMu.Lock()
@@ -204,7 +208,7 @@ func (s *Session) waitApplicationStream(ctx context.Context) error {
 	}
 }
 
-// OpenStream opens a yamux data stream.
+// OpenStream opens a smux data stream.
 func (s *Session) OpenStream(ctx context.Context) (net.Conn, error) {
 	if err := s.waitApplicationStream(ctx); err != nil {
 		return nil, err
@@ -224,10 +228,11 @@ func (s *Session) OpenStream(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.touch()
 	return s.trackStream(c), nil
 }
 
-// AcceptStream accepts a yamux data stream.
+// AcceptStream accepts a smux data stream.
 func (s *Session) AcceptStream(ctx context.Context) (net.Conn, error) {
 	if err := s.waitApplicationStream(ctx); err != nil {
 		return nil, err
@@ -247,6 +252,7 @@ func (s *Session) AcceptStream(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.touch()
 	return s.trackStream(c), nil
 }
 
@@ -289,6 +295,17 @@ func (t *trackedStream) Write(p []byte) (int, error) {
 func (t *trackedStream) Close() error {
 	t.closeOnce.Do(func() { t.sess.untrackStream(t) })
 	return t.Conn.Close()
+}
+
+func (t *trackedStream) CloseWrite() error {
+	if cw, ok := t.Conn.(interface{ CloseWrite() error }); ok {
+		err := cw.CloseWrite()
+		if err == nil {
+			t.sess.touch()
+		}
+		return err
+	}
+	return errors.New("tunnel: stream does not support half-close")
 }
 
 func (s *Session) touch() {
@@ -343,7 +360,7 @@ func (s *Session) Err() error {
 	return s.err
 }
 
-// Conn returns the KCP-backed net.Conn underlying yamux.
+// Conn returns the KCP-backed net.Conn underlying smux.
 func (s *Session) Conn() net.Conn { return s.conn }
 
 // UseDirect attaches a direct carrier and makes it the preferred output path.
@@ -683,10 +700,9 @@ func (s *Session) closeWithErr(err error) {
 		controlLoop := s.controlLoop
 		s.resMu.Unlock()
 
-		// On wasm the scheduler is cooperative: a yamux Stream.Read blocked in
-		// its WAIT loop spins forever if shutdownCh closes before the session
-		// force-closes its streams. Wake the control reader first, and give any
-		// remaining stream readers an expired deadline before closing yamux.
+		// On wasm the scheduler is cooperative: wake the control reader first,
+		// and give any remaining stream readers an expired deadline before
+		// closing the mux session.
 		if controlLoop {
 			if control != nil {
 				_ = control.SetReadDeadline(time.Now())

@@ -7,7 +7,7 @@
 - 访问：`node.fetch(url, init?)`
 - 关闭：`await node.close()`
 
-WebRTC 直连、WS 中继、Noise、KCP、yamux 等协议都复用 Go 核心；JS 层只负责配置传递、Request/Response 桥接和 JS handler 调度。
+WebRTC 直连、WS 中继、Noise、KCP、smux 等协议都复用 Go 核心；JS 层只负责配置传递、Request/Response 桥接和 JS handler 调度。
 
 ## 构建
 

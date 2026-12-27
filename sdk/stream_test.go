@@ -147,6 +147,7 @@ func TestNodeListenRawStreams(t *testing.T) {
 		t.Fatalf("raw OpenStream: %v", err)
 	}
 	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
 
 	type accepted struct {
 		conn net.Conn
@@ -163,6 +164,7 @@ func TestNodeListenRawStreams(t *testing.T) {
 			t.Fatalf("Listen.Accept: %v", got.err)
 		}
 		defer got.conn.Close()
+		_ = got.conn.SetDeadline(time.Now().Add(3 * time.Second))
 		if got.conn.RemoteAddr().String() != "127.0.0.9:0" {
 			t.Fatalf("RemoteAddr = %q, want 127.0.0.9:0", got.conn.RemoteAddr())
 		}
@@ -176,6 +178,26 @@ func TestNodeListenRawStreams(t *testing.T) {
 		}
 		if !bytes.Equal(buf, payload) {
 			t.Fatalf("listener read = %q, want %q", buf, payload)
+		}
+		closeWriter, ok := got.conn.(interface{ CloseWrite() error })
+		if !ok {
+			t.Fatal("accepted conn does not support CloseWrite")
+		}
+		if err := closeWriter.CloseWrite(); err != nil {
+			t.Fatalf("listener CloseWrite: %v", err)
+		}
+		if _, err := io.ReadAll(raw); err != nil {
+			t.Fatalf("raw read after peer half-close: %v", err)
+		}
+		if _, err := raw.Write([]byte("ok")); err != nil {
+			t.Fatalf("raw write after peer half-close: %v", err)
+		}
+		buf = make([]byte, 2)
+		if _, err := io.ReadFull(got.conn, buf); err != nil {
+			t.Fatalf("listener read after half-close: %v", err)
+		}
+		if string(buf) != "ok" {
+			t.Fatalf("listener read = %q, want ok", buf)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Listen did not accept inbound stream")

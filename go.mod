@@ -8,6 +8,7 @@ require (
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/shynome/websocket v1.9.1
 	github.com/xtaci/kcp-go/v5 v5.7.12
+	github.com/xtaci/smux v1.5.63
 	golang.org/x/crypto v0.61.0
 )
 

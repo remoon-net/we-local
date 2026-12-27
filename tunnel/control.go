@@ -11,7 +11,11 @@ import (
 	"time"
 )
 
-const controlStreamMaxSize = 1 << 20
+const (
+	controlStreamMaxSize = 1 << 20
+	controlKeepAlivePing = "_keepalive_ping"
+	controlKeepAliveAck  = "_keepalive_ack"
+)
 
 var errBadControl = errors.New("tunnel: malformed control frame")
 
@@ -57,7 +61,7 @@ func decodeRelayControl(data []byte) ([]byte, error) {
 
 // SendControl sends one control message: sealed over the relay before the
 // direct switch (WS text frame when the carrier supports it), or over the
-// yamux control stream afterwards.
+// smux control stream afterwards.
 func (s *Session) SendControl(ctx context.Context, typ string, payload []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -98,6 +102,9 @@ func (s *Session) SendControl(ctx context.Context, typ string, payload []byte) e
 // enqueueControl appends a control message without blocking the read loop, so
 // a burst of signaling frames cannot stall KCP packet delivery.
 func (s *Session) enqueueControl(msg controlMessage) {
+	if s.handleKeepAliveControl(msg) {
+		return
+	}
 	if s.handlePSKControl(msg) {
 		return
 	}
@@ -137,6 +144,79 @@ func (s *Session) RecvControl(ctx context.Context) (string, []byte, error) {
 		case <-ctx.Done():
 			return "", nil, ctx.Err()
 		}
+	}
+}
+
+func (s *Session) handleKeepAliveControl(msg controlMessage) bool {
+	switch msg.Type {
+	case controlKeepAlivePing:
+		go s.sendKeepAliveAck()
+		return true
+	case controlKeepAliveAck:
+		select {
+		case s.keepAliveAck <- struct{}{}:
+		default:
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) sendKeepAliveAck() {
+	body, err := encodeControl(controlKeepAliveAck, nil)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), controlStreamTimeout)
+	defer cancel()
+	_ = s.writeControlStream(ctx, body)
+}
+
+func (s *Session) keepAliveLoop(interval, timeout time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-ticker.C:
+			if err := s.pingKeepAlive(timeout); err != nil {
+				if !s.isClosing() {
+					s.closeWithErr(err)
+				}
+				return
+			}
+		}
+	}
+}
+
+func (s *Session) pingKeepAlive(timeout time.Duration) error {
+	select {
+	case <-s.keepAliveAck:
+	default:
+	}
+	body, err := encodeControl(controlKeepAlivePing, nil)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := s.writeControlStream(ctx, body); err != nil {
+		if s.isClosing() {
+			return nil
+		}
+		return fmt.Errorf("tunnel: keepalive write: %w", err)
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.keepAliveAck:
+		return nil
+	case <-s.done:
+		return nil
+	case <-timer.C:
+		return errors.New("tunnel: keepalive timeout")
 	}
 }
 

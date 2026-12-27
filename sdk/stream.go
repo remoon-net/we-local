@@ -119,3 +119,10 @@ type remoteAddrConn struct {
 }
 
 func (c *remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
+
+func (c *remoteAddrConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.New("welocal: stream does not support half-close")
+}

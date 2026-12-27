@@ -25,9 +25,9 @@
 
 ## 目录
 - `carrier/`：传输载体抽象（帧级）+ 内存 / WS / DataChannel 实现
-- `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、yamux、无缝切换
+- `tunnel/`：会话核心 —— Noise IK 握手、record 加密、KCP、smux、无缝切换
 - `relay/`：salt-linker 设备侧与好友侧接入、WebRTC 信令（阶段 2）
-- `gateway/`：HTTP 服务访问 SDK（逻辑主机 `<service>.<friend>.<domain>`、`Client` / `Host`、yamux stream 上的 HTTP/1.1）
+- `gateway/`：HTTP 服务访问 SDK（逻辑主机 `<service>.<friend>.<domain>`、`Client` / `Host`、smux stream 上的 HTTP/1.1）
 - `sdk/`：可复用 Go 节点包（`Config` interface 仅作初始配置：`Domain`/`Profiles`/`DefaultProfile`/`Peers`/`Device` + `sdk.NewNode`，原生可 import，供 PocketBase 等实现配置；之后通过 `AddPeer`/`UpdatePeer`/`RemovePeer`、`SetProfiles`、`SetDeviceOptions`、`AddLinkURL`/`RemoveLinkURL`/`SetLinkURLs`、`OpenStream`/`Listen` 命令式操作，无 reconcile/轮询；不内置 services）+ JS SDK（`sdk/cmd/welocal-wasm` wasm 入口，统一 `create`/`node.fetch`/`node.close`，`config_js.go` 解析后实现 `sdk.Config`；`sdk/js/index.js` ESM 封装，`create()` 自动加载同目录 `welocal.wasm`/`wasm_exec.js` 并为每次 create 启动独立 wasm 实例；用法见 `sdk/js/README.md`）
 - `browser/`：wasm 端到端入口 + Playwright/Node 端到端（阶段 2/4）
 - `docs/design.md`：架构与协议设计
@@ -47,10 +47,12 @@
 - 浏览器 WebSocket 子协议必须是合法 token，不能含 `/`；whip 子协议定为 `welocal-v1`。
 - Go wasm 的 main 返回值即结束程序；e2e 里不要在 main 末尾用 `select {}` 常驻（会冻结页面事件循环），结果写全局变量后直接返回。需要常驻的 wasm SDK（`sdk/cmd/welocal-wasm`）必须保留一个 pending timer（如 keepalive goroutine `time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，再 `select {}`。
 - Go wasm 里 `websocket.Conn.CloseNow` 会做 close 握手并等待对端事件；`carrier/ws_close_js.go` 用后台 goroutine 执行它，避免阻塞会话 teardown。
-- wasm 协作调度下，yamux `Stream.Read` 若在 `shutdownCh` 关闭时处于 WAIT 会忙等自旋冻住事件循环；`Session.closeWithErr` 在 `mux.Close()` 前先给 control stream / 活跃 stream 设过期 deadline 并等待 control 读循环退出；`relay/device.go` 关闭设备 link 的 yamux session 前也必须先给活跃/被 hijack 的 HTTP 流设过期 deadline，否则浏览器 host 的 `node.close()` 会冻住页面。
+- wasm 协作调度下，`Session.closeWithErr` 在 `mux.Close()` 前先给 control stream / 活跃 stream 设过期 deadline 并等待 control 读循环退出；`relay/device.go` 关闭设备 link 的 yamux session 前也必须先给活跃/被 hijack 的 HTTP 流设过期 deadline，否则浏览器 host 的 `node.close()` 会冻住页面。
+- 隧道 mux 是 `xtaci/smux`（smux 自带 keepalive 被禁用，tunnel 在 control stream 上用内部 ping/pong 实现 `KeepAliveInterval` / `KeepAliveTimeout`，避免两端配置不一致导致误超时）；`relay/device.go` 与 salt-linker 的设备 link 协议仍是 yamux，不要混改。
+- `smux.Stream` 支持 `CloseWrite()`；`trackedStream` 和 `sdk.remoteAddrConn` 都会透传，新增 stream 包装层时记得保留半关闭能力。
 - 浏览器 WebRTC 直连测试用本地 Chromium 并加 `--disable-features=WebRtcHideLocalIpsWithMdns`、`--no-sandbox`、`--disable-dev-shm-usage`。
-- 调试浏览器 wasm 卡死：`go test ./browser/...` 每次会重编 wasm 并新起 Playwright Chromium（默认 `--remote-debugging-pipe`）；不要靠加 `fmt.Println`/反复重启猜时序（打印会改变调度掩盖问题），应通过 CDP `Debugger.pause` 抓 wasm callFrames 定位（本次即由此发现 yamux `Stream.Read` 自旋）。
-- tunnel 控制消息接收必须非阻塞（当前用无界队列 + signal）：relay 读循环同时喂 KCP binary 帧与控制消息，若控制队列满而阻塞会卡住 yamux SYN/数据，表现为建链控制流超时。
+- 调试浏览器 wasm 卡死：`go test ./browser/...` 每次会重编 wasm 并新起 Playwright Chromium（默认 `--remote-debugging-pipe`）；不要靠加 `fmt.Println`/反复重启猜时序（打印会改变调度掩盖问题），应通过 CDP `Debugger.pause` 抓 wasm callFrames 定位（本次即由此发现 mux `Stream.Read` 自旋）。
+- tunnel 控制消息接收必须非阻塞（当前用无界队列 + signal）：relay 读循环同时喂 KCP binary 帧与控制消息，若控制队列满而阻塞会卡住 smux SYN/数据，表现为建链控制流超时。
 - 真实 salt-linker 集成测试（`relay/saltlinker_test.go`）直接执行 `../salt-linker/salt-linker`（可用 `SALT_LINKER_BIN` 覆盖）；改 salt-linker 接入后跑 `go test ./relay/...`。
 - `auto` 直连成功但无上层流量时，`CloseRelay` 会等对端首个直连 KCP 包（最多 5s verify 窗口）；测试若要验证中继关闭，先通过流发一次数据。
 - Node 端 WebRTC 直连需调用方自行预注入 `window`/`RTCPeerConnection` 等全局（如 `wrtc`）；`sdk/js/index.js` 不自动 polyfill，无 WebRTC 时不做隐式回退，`config_js.go` 对非 `relay_only` 的 profile 直接报错（`TestSDKNodeRejectsDirectWithoutWrtc` 验证）；`TestSDKNodeDirect` 用脚本自行预 polyfill，找不到 `wrtc`（`NODE_PATH` 或 `sdk/js/node_modules`）时会 skip。

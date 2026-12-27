@@ -75,6 +75,42 @@ func TestSessionStreamsMultiplexed(t *testing.T) {
 	}
 }
 
+func TestSessionStreamCloseWrite(t *testing.T) {
+	dialSess, acceptSess := newSessionPair(t)
+	dialStream, acceptStream := openStreamPair(t, dialSess, acceptSess)
+	_ = dialStream.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = acceptStream.SetDeadline(time.Now().Add(3 * time.Second))
+
+	closeWriter, ok := dialStream.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("dial stream does not support CloseWrite")
+	}
+	if _, err := dialStream.Write([]byte("request")); err != nil {
+		t.Fatalf("dial write: %v", err)
+	}
+	if err := closeWriter.CloseWrite(); err != nil {
+		t.Fatalf("dial CloseWrite: %v", err)
+	}
+	got, err := io.ReadAll(acceptStream)
+	if err != nil {
+		t.Fatalf("accept read after half-close: %v", err)
+	}
+	if string(got) != "request" {
+		t.Fatalf("accept read = %q, want request", got)
+	}
+
+	if _, err := acceptStream.Write([]byte("response")); err != nil {
+		t.Fatalf("accept write after peer half-close: %v", err)
+	}
+	reply := make([]byte, len("response"))
+	if _, err := io.ReadFull(dialStream, reply); err != nil {
+		t.Fatalf("dial read response: %v", err)
+	}
+	if string(reply) != "response" {
+		t.Fatalf("dial read = %q, want response", reply)
+	}
+}
+
 func TestSessionControlOverRelay(t *testing.T) {
 	dialSess, acceptSess := newSessionPair(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

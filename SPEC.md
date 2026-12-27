@@ -14,7 +14,7 @@
 - Carrier 传输载体抽象（帧级）+ 内存实现
 - Noise IK 握手 + record 加密（中继只能看密文）
 - KCP 会话（消息模式）+ net.Conn 适配
-- yamux 多路复用（control stream + data stream）
+- smux 多路复用（control stream + data stream，支持 stream `CloseWrite` 半关闭）
 - 无缝切换（UseDirect：双载体可读，输出优先直连、失败回落中继）
 - 以上均配单元测试（内存载体），且纯 Go 核心 `GOOS=js GOARCH=wasm` 编译通过
 
@@ -27,13 +27,13 @@
 - 直连策略：`auto` / `direct_only` / `relay_only`；`auto` 直连失败后台指数退避重试（1s→30s）
 - 多 linker：设备侧同时连多个 link URL；好友侧按优先级依次拨号，失败/503/402/握手失败切换到下一个
 - 会话恢复：直连断开（含中继已关闭场景）后由 manager 自动经中继重连重建 session，并重新按策略升级直连
-- 会话调优：可配置 yamux keepalive（interval/timeout）与空闲回收（按应用流活动计时，keepalive 不刷新空闲）
+- 会话调优：可配置 keepalive（interval/timeout）与空闲回收（按应用流活动计时，keepalive 不刷新空闲）
 - 集成测试直接启动真实 salt-linker 进程（临时数据目录 + PocketBase API 配置 device/endpoint）
 
 ### 做（阶段 4：HTTP 服务访问 SDK）
 - WebSocket 依赖切换为 `github.com/shynome/websocket`（支持浏览器 wasm）
 - Go SDK `gateway`：统一节点 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain})`）同时提供双向能力：
-  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 yamux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
+  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 smux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
   - 统一入口 `WeLocal.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`profiles` 定义命名传输策略（`Direct`；握手宣告的 `TransportMode` 由 `Direct.Policy` 推导），`peers[name].profile` 引用（缺省 `defaultProfile`）；`device` 提供节点级 `linkURLs`/`services` 入站
@@ -65,7 +65,7 @@
 ## 4. 验收标准（必须可验证）
 - AC-1：内存载体上能建立会话，多流并发可靠传输（单测）｜验证：`go test ./tunnel/...`
 - AC-2：Noise IK 握手成功；record 密文不含明文可辨识字段；错误密钥握手失败（单测）｜验证：`go test ./tunnel/...`
-- AC-3：会话运行中 UseDirect 切换载体，期间持续收发不丢字节、yamux stream 不断开（单测）｜验证：`go test ./tunnel/...`
+- AC-3：会话运行中 UseDirect 切换载体，期间持续收发不丢字节、smux stream 不断开（单测）｜验证：`go test ./tunnel/...`
 - AC-4：直连载体写失败后自动回落中继载体继续传输（单测）｜验证：`go test ./tunnel/...`
 - AC-5：纯 Go 核心 `GOOS=js GOARCH=wasm go build ./...` 通过（阶段 1 起持续保证）
 - AC-6（阶段 2）：两实例经 WS 中继建立会话，WebRTC DataChannel 建立后无缝切换到直连、ws 关闭｜验证：本地集成测试
@@ -75,19 +75,19 @@
 - AC-10（阶段 3）：直连断开且中继已关闭时会话结束，manager 自动经中继重连重建新 session 并重新升级直连，新 session 可传输｜验证：真实 salt-linker 集成测试
 - AC-11（阶段 3）：可配置 keepalive interval/timeout 与 idle timeout；无应用活动达到 idle 关闭（ErrIdleTimeout），keepalive 不刷新 idle，失联由 keepalive 超时检测｜验证：`go test ./tunnel/...`
 - AC-12（阶段 3）：集成测试拉起 `../salt-linker/salt-linker` 进程完成上述中继/直连/策略/故障转移/恢复验证｜验证：`go test ./relay/...`
-- AC-13（阶段 4）：Go SDK `gateway.Node` 在内存会话上完成 `<service>.<friend>.we.localhost` 解析、`Do`/`ProxyHandler` 经 yamux stream 访问 `ServeSession` 暴露的服务（GET/POST、headers、body、未知 friend/service 错误）｜验证：`go test ./gateway/...`
+- AC-13（阶段 4）：Go SDK `gateway.Node` 在内存会话上完成 `<service>.<friend>.we.localhost` 解析、`Do`/`ProxyHandler` 经 smux stream 访问 `ServeSession` 暴露的服务（GET/POST、headers、body、未知 friend/service 错误）｜验证：`go test ./gateway/...`
 - AC-14（阶段 4）：浏览器 wasm 中 JS SDK `WeLocal.create` + `node.fetch()` 访问 Go 节点 `gateway.Node.ServeSession` 暴露的服务｜验证：`go test ./browser/...`（Playwright）
 - AC-15（阶段 4）：JS SDK `WeLocal.create({peers, device})` 在浏览器/Node 中暴露服务（每 peer 独立密钥、`peers[name].profile` 选择直连/传输策略），访客经隧道访问成功｜验证：`go test ./browser/...`（Playwright + Node）
 - AC-16（阶段 4）：WebSocket 依赖切换为 `github.com/shynome/websocket`，全量测试与 wasm 编译通过｜验证：`go test ./... && GOOS=js GOARCH=wasm go build ./...`
 
 ## 5. 约束
-- 技术栈：Golang 1.27；依赖 flynn/noise、xtaci/kcp-go/v5、hashicorp/yamux（阶段 1）；`github.com/shynome/websocket`、pion/webrtc/v4（阶段 2/4）；JS SDK 为 Go wasm + syscall/js
+- 技术栈：Golang 1.27；依赖 flynn/noise、xtaci/kcp-go/v5、xtaci/smux（隧道多路复用）；hashicorp/yamux（salt-linker link 协议）；`github.com/shynome/websocket`、pion/webrtc/v4（阶段 2/4）；JS SDK 为 Go wasm + syscall/js
 - 安全：中继只能看到密文；信令（SDP/配对码/PSK）加密后走 ws text；record 防重放（nonce 严格递增）；首次配对后交换 32 字节关系 PSK，后续握手用 Noise IKpsk2 认证，不使用 RelationshipID 作为凭据
 - 依赖限制：不新增 Web 框架 / ORM；纯 Go 核心不 import 网络 / 文件系统 / PocketBase
 
 ## 6. 接口与数据契约
 - Carrier：`ReadFrame(ctx)` / `WriteFrame(ctx, frame)` / `Close()`；扩展 `FrameCarrier`（区分 text/binary）、`TextFrameCarrier`（写 text）
-- Session：`OpenStream` / `AcceptStream` → `net.Conn`；`UseDirect(c Carrier)` 切换；`SendControl` / `RecvControl` 控制通道；`SessionConfig`（KeepAliveInterval / KeepAliveTimeout / IdleTimeout）；`SendPSK` / `RecvPSK` / `HasPSK`；`GeneratePSK()`
+- Session：`OpenStream` / `AcceptStream` → `net.Conn`（smux stream，支持 `CloseWrite` 半关闭）；`UseDirect(c Carrier)` 切换；`SendControl` / `RecvControl` 控制通道；`SessionConfig`（KeepAliveInterval / KeepAliveTimeout / IdleTimeout）；`SendPSK` / `RecvPSK` / `HasPSK`；`GeneratePSK()`
 - 握手凭据：`DialConfig.PSK` / `AcceptConfig.PSK`（32 字节关系 PSK，Noise IKpsk2）；首次配对使用 `PairingCode`，之后由 `AcceptTarget.Verify` 返回 PSK
 - 直连策略：`relay.Policy`（auto / direct_only / relay_only）；`RunDirect(ctx, sess, offerer, DirectConfig)`；`ConnectDirect` 单次尝试
 - 多 linker/恢复：`relay.DeviceConfig.LinkURLs`；`relay.DialFailover`；`relay.Manager`（自动重连、按策略升级直连）
@@ -97,9 +97,9 @@
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
   - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct`（`policy`/`timeout`/`retryMin`/`retryMax`/`includeLoopback`/`stun`）；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
-  - 通用 stream（we-local 底层）：`sdk.Node.OpenStream(ctx, peer)` 直接打开裸 yamux stream（无前缀、无 service 路由）；`sdk.Node.Listen()` 返回入站裸流 `net.Listener`；`sdk` 不再内置 services，HTTP 服务由 `gateway.Node.ServeListener(ctx, ln)` 挂载
+  - 通用 stream（we-local 底层）：`sdk.Node.OpenStream(ctx, peer)` 直接打开裸 smux stream（无前缀、无 service 路由，返回的 `net.Conn` 支持 `CloseWrite`）；`sdk.Node.Listen()` 返回入站裸流 `net.Listener`；`sdk` 不再内置 services，HTTP 服务由 `gateway.Node.ServeListener(ctx, ln)` 挂载
 
 ## 7. 未决问题
 - [x] 真实 salt-linker 联调：集成测试直接启动 `../salt-linker/salt-linker` 进程（临时 `--dir` + PocketBase API 创建 user/device/endpoint）
-- [x] KCP 上层 HTTP 层的范围：阶段 4 以 `<service>.<friend>.we.localhost` + `net.fetch()`/Go `gateway` 落地，每条 HTTP 请求一条 yamux stream
+- [x] KCP 上层 HTTP 层的范围：阶段 4 以 `<service>.<friend>.we.localhost` + `net.fetch()`/Go `gateway` 落地，每条 HTTP 请求一条 smux stream
 - [x] Playwright 测试的运行方式：`go test ./browser/...` 内编译 wasm 并调用 `browser/e2e/run.mjs`（Playwright + 系统 Chromium/Chrome）

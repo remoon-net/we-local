@@ -24,7 +24,7 @@
     "http",
     "noise",
     "kcp",
-    "yamux",
+    "smux",
     "salt-linker"
   ],
   "homepage": "https://github.com/remoon-net/we-local#readme",

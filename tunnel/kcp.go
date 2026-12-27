@@ -15,7 +15,7 @@ const (
 	maxKCPChunk       = 32 << 10
 )
 
-// messageQueue delivers complete KCP messages to the yamux connection.
+// messageQueue delivers complete KCP messages to the mux connection.
 type messageQueue struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
@@ -95,7 +95,7 @@ func (q *messageQueue) close() {
 	q.cond.Broadcast()
 }
 
-// kcpConn adapts a KCP session to net.Conn for yamux.
+// kcpConn adapts a KCP session to net.Conn for smux.
 type kcpConn struct {
 	sess *Session
 

@@ -13,7 +13,7 @@
 ## 特性
 
 - **加密**：Noise IK（X25519 + ChaChaPoly + BLAKE2s）；首次配对后交换 32 字节关系 PSK，后续使用 IKpsk2 认证；中继只能看到密文
-- **可靠多路复用**：KCP（消息模式）+ yamux，每条 HTTP 请求一条 stream
+- **可靠多路复用**：KCP（消息模式）+ smux，每条 HTTP 请求一条 stream，支持 stream 半关闭
 - **无缝切换**：中继 → 直连升级，直连断开自动回落中继，上层流不断
 - **直连策略**：`auto` / `direct_only` / `relay_only`，`auto` 在后台指数退避重试直连
 - **故障转移与恢复**：设备侧并发连接多个 linker，好友侧按顺序拨号；会话断开后自动经中继重连
@@ -29,7 +29,7 @@
         │  1 个 WS 帧 / 1 条 DC 消息 = 1 个 KCP 包
 KCP（消息模式，MTU 1200）          ← 可靠、有序；切换时状态不重建
   │
-yamux                             ← 多路复用
+smux                              ← 多路复用
   ├─ control stream                ← SDP/ICE、keepalive、断开原因
   └─ data streams                  ← 每个上层请求 / 升级连接一条
 ```
@@ -41,9 +41,9 @@ yamux                             ← 多路复用
 | 目录       | 说明                                                                  |
 | ---------- | --------------------------------------------------------------------- |
 | `carrier/` | 传输载体抽象（帧级）与 内存 / WS / WebRTC DataChannel 实现            |
-| `tunnel/`  | Noise 握手、record 加密、KCP、yamux、无缝切换                         |
+| `tunnel/`  | Noise 握手、record 加密、KCP、smux、无缝切换                          |
 | `relay/`   | salt-linker 设备侧 / 好友侧接入、WebRTC 信令、直连策略与重连          |
-| `gateway/` | HTTP 服务访问核心（逻辑主机路由、`Node`、yamux stream 上的 HTTP/1.1） |
+| `gateway/` | HTTP 服务访问核心（逻辑主机路由、`Node`、smux stream 上的 HTTP/1.1）  |
 | `sdk/`     | 可复用 Go 节点包；`sdk/cmd/welocal-wasm` + `sdk/js/` 为 JS SDK        |
 | `browser/` | wasm 端到端测试（Playwright / Node）                                  |
 
