@@ -4,7 +4,7 @@
 
 优先通过 WebRTC DataChannel 直连；直连不可用时回退到 salt-linker 的 WebSocket 中继；WS 中继同时充当加密信令通道。KCP 层负责在 WS 与 DataChannel 之间无缝切换（不丢字节、不重建上层连接）。同一套纯 Go 核心同时运行在原生 Go 进程与浏览器（wasm / Node）中。
 
-访问地址形如 `http://<service>.<friend>.we.localhost:8080/...`：`<friend>` 是好友名，`<service>` 是好友暴露的服务名。
+访问地址形如 `http://<service>.<friend>.we.localhost:8080/...`：`<friend>` 是好友名，`<service>` 是好友暴露的服务名；`http://<friend>.we.localhost:8080/...` 直达好友主页（隐式 service `@`），显式 `home.<friend>.<domain>` 只是普通服务名。
 
 # todo
 

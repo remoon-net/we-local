@@ -45,8 +45,8 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	return &Node{client: c, host: h}, nil
 }
 
-// Do sends req addressed to <service>.<friend>.<domain> through the friend's
-// tunnel and returns the response.
+// Do sends req addressed to <service>.<friend>.<domain> or <friend>.<domain>
+// through the friend's tunnel and returns the response.
 func (n *Node) Do(req *http.Request) (*http.Response, error) {
 	return n.client.do(req)
 }
@@ -61,7 +61,7 @@ func (n *Node) Fetch(ctx context.Context, rawURL string) (*http.Response, error)
 }
 
 // ProxyHandler returns a local HTTP handler that forwards requests using
-// their Host header as <service>.<friend>.
+// their Host header as <service>.<friend>.<domain> or <friend>.<domain>.
 func (n *Node) ProxyHandler() http.Handler {
 	return n.client.handler()
 }

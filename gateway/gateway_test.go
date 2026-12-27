@@ -198,8 +198,11 @@ func TestClientErrors(t *testing.T) {
 	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.bob.we.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
 		t.Fatalf("unknown friend err = %v, want ErrUnknownFriend", err)
 	}
-	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.we.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://we.localhost/", nil)); !errors.Is(err, ErrInvalidHost) {
 		t.Fatalf("invalid host err = %v, want ErrInvalidHost", err)
+	}
+	if _, err := node.Do(mustRequest(t, http.MethodGet, "http://echo.we.localhost/", nil)); !errors.Is(err, ErrUnknownFriend) {
+		t.Fatalf("invalid host err = %v, want ErrUnknownFriend", err)
 	}
 	resp, err := node.Do(mustRequest(t, http.MethodGet, "http://missing.alice.we.localhost/", nil))
 	if err != nil {
@@ -249,14 +252,25 @@ func TestClientHandler(t *testing.T) {
 }
 
 func TestParseHost(t *testing.T) {
-	service, friend, err := parseHost("Echo.Alice.We.Localhost:8080", DefaultDomain)
-	if err != nil {
-		t.Fatalf("parseHost: %v", err)
+	cases := []struct {
+		hostport string
+		service  string
+		friend   string
+	}{
+		{"Echo.Alice.We.Localhost:8080", "echo", "alice"},
+		{"Alice.We.Localhost:8080", "@", "alice"},
+		{"Home.Alice.We.Localhost", "home", "alice"},
 	}
-	if service != "echo" || friend != "alice" {
-		t.Fatalf("parseHost = %q, %q; want echo, alice", service, friend)
+	for _, tc := range cases {
+		service, friend, err := parseHost(tc.hostport, DefaultDomain)
+		if err != nil {
+			t.Fatalf("parseHost(%q): %v", tc.hostport, err)
+		}
+		if service != tc.service || friend != tc.friend {
+			t.Fatalf("parseHost(%q) = %q, %q; want %q, %q", tc.hostport, service, friend, tc.service, tc.friend)
+		}
 	}
-	for _, host := range []string{"", "echo.we.localhost", "a.echo.alice.we.localhost", "echo.alice.example.com"} {
+	for _, host := range []string{"", "we.localhost", "a.echo.alice.we.localhost", "echo.alice.example.com"} {
 		if _, _, err := parseHost(host, DefaultDomain); !errors.Is(err, ErrInvalidHost) {
 			t.Fatalf("parseHost(%q) err = %v, want ErrInvalidHost", host, err)
 		}

@@ -2,7 +2,7 @@
 
 在浏览器（wasm）和 Node.js 中访问好友暴露的 HTTP 服务，或把自己的服务暴露给好友。
 
-- 逻辑地址：`http://<service>.<friend>.we.localhost[:port]/...`
+- 逻辑地址：`http://<service>.<friend>.we.localhost[:port]/...` 或 `http://<friend>.we.localhost[:port]/...`（隐式主页服务 `@`）
 - 统一入口：`create(config)` → `node`，一个节点可同时作为访问方（`peers` 带 `whipURLs`）和服务方（`device`）
 - 访问：`node.fetch(url, init?)`
 - 关闭：`await node.close()`
@@ -74,6 +74,7 @@ const node = await create({
   device: {
     linkURLs: ["wss://linker.example/api/salt/link/ep1/token"],
     services: {
+      "@": async (req) => new Response("homepage"),
       api: async (req) => new Response("hi " + await req.text()),
       web: "http://127.0.0.1:3000",
     },
@@ -148,10 +149,10 @@ await node.close();
 
 ### URL 规则
 
-- Host 格式必须为 `<service>.<friend>.<domain>`，标签数 = domain 标签数 + 2。
+- Host 格式为 `<service>.<friend>.<domain>`（标签数 = domain 标签数 + 2）或 `<friend>.<domain>`（标签数 = domain 标签数 + 1，隐式 service=`@`）。
 - 逻辑主机后缀由 `create({ domain })` 配置，默认 `we.localhost`。
-- `<service>` 为最左标签，`<friend>` 为次左标签，大小写不敏感，端口/末尾点会被忽略。
-- 例：`http://grafana.alice.we.localhost:8080/api` → service=`grafana`，friend=`alice`。
+- `<service>` 为最左标签，`<friend>` 为次左标签，大小写不敏感，端口/末尾点会被忽略；显式 `home.<friend>.<domain>` 只是普通服务名 `home`，不映射主页。
+- 例：`http://grafana.alice.we.localhost:8080/api` → service=`grafana`，friend=`alice`；`http://alice.we.localhost/` → service=`@`，friend=`alice`。
 - `node.fetch` 只接受 `http` scheme；未知 friend 或非法 host 会 reject；服务方未配置该 service 返回 `404`。
 
 ## 服务方配置：`device`
@@ -203,7 +204,7 @@ const node = await create({
 
 - **JS handler**：`(req: Request) => Response | Promise<Response>`。
   - Go 侧把请求（method、headers、body、逻辑 URL）构造成标准 `Request`，调用 handler 后把 `Response` 的 status、headers、body 写回隧道。
-  - 请求 URL 形如 `http://<service>.<friend>.<domain>/path?query`。
+  - 请求 URL 形如 `http://<service>.<friend>.<domain>/path?query` 或 `http://<friend>.<domain>/path?query`（service=`@`）。
 - **上游 URL 字符串**：如 `"http://127.0.0.1:3000"` 或 `"127.0.0.1:3000"`。
   - 由 JS `fetch` 转发，路径与 query 拼接到上游；上游不可达返回 `502`。
   - Node 可直接访问 `127.0.0.1` 端口；浏览器受同源/CORS 限制。

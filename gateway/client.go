@@ -33,8 +33,9 @@ type clientConfig struct {
 	OpenStream StreamOpener
 }
 
-// client turns requests addressed to <service>.<friend>.<domain> into HTTP/1.1
-// requests over smux streams of the friend's tunnel session.
+// client turns requests addressed to <service>.<friend>.<domain> or
+// <friend>.<domain> (implicit service "@") into HTTP/1.1 requests over smux
+// streams of the friend's tunnel session.
 type client struct {
 	domain     string
 	openStream StreamOpener
@@ -135,7 +136,7 @@ func (c *client) dialContext(ctx context.Context, network, addr string) (net.Con
 }
 
 // do sends req over the friend's tunnel and returns the peer response. The
-// request URL host must be <service>.<friend>.<domain>.
+// request URL host must be <service>.<friend>.<domain> or <friend>.<domain>.
 func (c *client) do(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, errors.New("gateway: nil request")
@@ -157,7 +158,8 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 }
 
 // handler returns an http.Handler suitable for a local HTTP gateway. Inbound
-// requests keep their Host header, which selects <service>.<friend>.
+// requests keep their Host header, which selects <service>.<friend> or
+// <friend>.
 func (c *client) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		outURL := *r.URL

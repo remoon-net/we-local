@@ -194,8 +194,8 @@ browser/   cmd/e2e/, sdk_e2e_test.go, sdk_node_e2e_test.go, e2e/, e2e_test.go
 
 ### 逻辑主机与路由
 
-- 访问地址：`http://<service>.<friend>.<domain>[...]`，默认 `domain = we.localhost`；HTTP 封装（如 `gateway.Node`）可配置自定义 domain（空串用默认）。`sdk.Config` 不再包含 `Domain()`。
-- 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 2；`<service>` 为最左标签，`<friend>` 为次左标签，其余必须匹配 domain。
+- 访问地址：`http://<service>.<friend>.<domain>[...]` 或 `http://<friend>.<domain>[...]`（隐式主页 service `@`），默认 `domain = we.localhost`；HTTP 封装（如 `gateway.Node`）可配置自定义 domain（空串用默认）。`sdk.Config` 不再包含 `Domain()`。
+- 主机名解析：去掉端口/末尾点并转小写，要求总标签数 = domain 标签数 + 1 或 + 2；`+2` 时 `<service>` 为最左标签、`<friend>` 为次左标签，`+1` 时 service 固定为 `@`、唯一前缀标签为 `<friend>`，其余必须匹配 domain。显式 `home.<friend>.<domain>` 是普通服务名 `home`。
 - 每个 HTTP 请求对应一条 smux stream；stream 上跑标准 HTTP/1.1（`http.Transport` 自定义 `DialContext` + `DisableKeepAlives`），所以 SSE/流式下载、POST body、响应头天然支持。
 
 ### HTTP 封装（`gateway`）

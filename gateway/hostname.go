@@ -10,8 +10,12 @@ import (
 // DefaultDomain is the logical suffix used in <service>.<friend>.<domain>.
 const DefaultDomain = "we.localhost"
 
+// homeService is the implicit service key selected by <friend>.<domain> hosts.
+const homeService = "@"
+
 var (
-	// ErrInvalidHost reports a host that does not match <service>.<friend>.<domain>.
+	// ErrInvalidHost reports a host that does not match <service>.<friend>.<domain>
+	// or <friend>.<domain>.
 	ErrInvalidHost = errors.New("gateway: invalid host")
 	// ErrUnknownFriend reports a friend label with no configured session source.
 	ErrUnknownFriend = errors.New("gateway: unknown friend")
@@ -30,6 +34,9 @@ func normalizeDomain(domain string) (string, error) {
 	return domain, nil
 }
 
+// parseHost splits a logical host into service and friend. <friend>.<domain>
+// addresses the friend's homepage (implicit service "@"); an explicit
+// <service>.<friend>.<domain> is looked up as an ordinary service name.
 func parseHost(hostport, domain string) (service, friend string, err error) {
 	host := hostport
 	if h, _, splitErr := net.SplitHostPort(hostport); splitErr == nil {
@@ -41,16 +48,23 @@ func parseHost(hostport, domain string) (service, friend string, err error) {
 	}
 	labels := strings.Split(host, ".")
 	domainLabels := strings.Split(domain, ".")
-	if len(labels) != len(domainLabels)+2 {
+	prefixLen := len(labels) - len(domainLabels)
+	if prefixLen != 1 && prefixLen != 2 {
 		return "", "", fmt.Errorf("%w: %q", ErrInvalidHost, hostport)
 	}
 	for i, label := range domainLabels {
-		if labels[len(labels)-len(domainLabels)+i] != label {
+		if labels[prefixLen+i] != label {
 			return "", "", fmt.Errorf("%w: %q", ErrInvalidHost, hostport)
 		}
 	}
-	service = labels[0]
-	friend = labels[1]
+	switch prefixLen {
+	case 1:
+		service = homeService
+		friend = labels[0]
+	case 2:
+		service = labels[0]
+		friend = labels[1]
+	}
 	if service == "" || friend == "" {
 		return "", "", fmt.Errorf("%w: %q", ErrInvalidHost, hostport)
 	}

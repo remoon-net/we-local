@@ -7,7 +7,7 @@
 ## 1. 目标
 好友之间建立一条可靠、多路复用的点对点隧道：优先 WebRTC DataChannel 直连，直连失败经 salt-linker 的 WS 中继回退；WS 中继同时作为信令通道（text=加密控制信令，binary=数据）；KCP 层实现从 WS 数据通道到 WebRTC DataChannel 的无缝切换（不丢字节、不重建上层连接）。同一套核心同时跑在 Go 进程与浏览器（wasm）。
 
-在隧道之上提供 HTTP 服务访问 SDK：通过 `<service>.<friend>.we.localhost` 形式访问好友暴露的 HTTP 服务；Go 与 JS（浏览器 wasm / Node）均可作为访问方使用 `net.fetch()`，并可暴露本地服务给好友访问。
+在隧道之上提供 HTTP 服务访问 SDK：通过 `<service>.<friend>.we.localhost` 或 `<friend>.we.localhost`（隐式主页服务 `@`）形式访问好友暴露的 HTTP 服务；Go 与 JS（浏览器 wasm / Node）均可作为访问方使用 `net.fetch()`，并可暴露本地服务给好友访问。
 
 ## 2. 范围
 ### 做（本期 = 阶段 0 + 阶段 1）
@@ -33,7 +33,7 @@
 ### 做（阶段 4：HTTP 服务访问 SDK）
 - WebSocket 依赖切换为 `github.com/shynome/websocket`（支持浏览器 wasm）
 - HTTP 封装 `gateway`（仓库内 JS SDK 使用；原生 `we` 直接基于 `sdk.Node.OpenStream`/`Listen` 自建 HTTP）：统一节点 `Node`（`NewNode(NodeConfig{Friends, Services, Upstreams, Domain, OpenStream})`）同时提供双向能力：
-  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost`，每条 HTTP 请求开一条 smux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
+  - 出站：`Do(req)`/`Fetch(ctx, url)` 解析 `<service>.<friend>.we.localhost` 或 `<friend>.we.localhost`（隐式 `@`），每条 HTTP 请求开一条 smux stream，经 `http.Transport` 发起真实 HTTP/1.1 请求并返回 `http.Response`（支持流式 body）；`ProxyHandler()` 可挂为本地 `http.Handler`
   - 入站：`ServeSession(ctx, sess)` 按 `<service>` 查表分发到 `http.Handler`（支持上游反代）
 - JS SDK（Go core 编译 wasm + 薄 JS 封装）：
   - 统一入口 `WeLocal.create(config)` → `node`：`peers` 单表按关系配置独立密钥（`identity` 我方 key / `peerPublic` 对方 key）、PSK/配对码与可选 `whipURLs` 出站；`profiles` 定义命名传输策略（`Direct`；握手宣告的 `TransportMode` 由 `Direct.Policy` 推导），`peers[name].profile` 引用（缺省 `defaultProfile`）；`device` 提供节点级 `linkURLs`/`services` 入站
@@ -93,7 +93,7 @@
 - 多 linker/恢复：`relay.DeviceConfig.LinkURLs`；`relay.DialFailover`；`relay.Manager`（自动重连、按策略升级直连）
 - 记录格式：`version(1) | kind(1) | nonce(8,BE) | AEAD`；详见 `docs/design.md`
 - HTTP 服务访问（阶段 4）：
-  - 逻辑主机：`<service>.<friend>.<domain>`，默认 `domain = we.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
+  - 逻辑主机：`<service>.<friend>.<domain>` 或 `<friend>.<domain>`（隐式 service `@`），默认 `domain = we.localhost`；`<service>` 为最左标签，`<friend>` 为次左标签
   - Go SDK `gateway.Node`：`NewNode(NodeConfig{Friends map[string]SessionSource, Services map[string]http.Handler, Upstreams map[string]string, Domain})`、`Do(req)`、`Fetch(ctx, url)`、`ProxyHandler()`、`ServeSession(ctx, sess *tunnel.Session)`、`Close()`
   - JS SDK：`WeLocal.create({profiles, defaultProfile?, peers, device?})` → `{fetch(url, init?), close()}`；`profiles[name]` 含 `direct`（`policy`/`timeout`/`retryMin`/`retryMax`/`includeLoopback`/`stun`）；`peers[name]` 含 `identity{private,public}`、`peerPublic`、`psk|pairingCode`、可选 `whipURLs`、`profile`；`device` 含 `linkURLs`、`services{name: handler|upstreamURL}` 等；`node.close()` 返回 Promise
   - 错误：未知 friend 返回 `ErrUnknownFriend`；未知/非法 host 返回 `ErrUnknownService`/`ErrInvalidHost`；未配置 service 返回 404，上游不可达返回 502
