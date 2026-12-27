@@ -44,6 +44,8 @@
 - 错误处理：返回带上下文的 error；包间用哨兵错误。
 
 ## 坑与备注
+- npm publish 成功后 `npm view` / registry 可能延迟一段时间才显示新版本，发布后不要立刻反复轮询等待；以 `npm publish` 成功输出（如 `+ @remoon.net/we-local@0.5.0`）为准，版本最终会同步。
+- 发布 JS SDK 前先重新构建 `sdk/js/welocal.wasm` 并同步 `wasm_exec.js`（两者被 `.gitignore` 忽略，但会进 npm 包；旧产物不会自动更新）。
 - 浏览器 WebSocket 子协议必须是合法 token，不能含 `/`；whip 子协议定为 `welocal-v1`。
 - Go wasm 的 main 返回值即结束程序；e2e 里不要在 main 末尾用 `select {}` 常驻（会冻结页面事件循环），结果写全局变量后直接返回。需要常驻的 wasm SDK（`sdk/cmd/welocal-wasm`）必须保留一个 pending timer（如 keepalive goroutine `time.Sleep(time.Hour)`）避免 wasm 单线程 deadlock 检查，再 `select {}`。
 - Go wasm 里 `websocket.Conn.CloseNow` 会做 close 握手并等待对端事件；`carrier/ws_close_js.go` 用后台 goroutine 执行它，避免阻塞会话 teardown。
